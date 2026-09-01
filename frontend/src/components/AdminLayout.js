@@ -18,6 +18,7 @@ export function renderAdminLayout(
   const user = getAdminUser() || { name: 'Recursos Humanos', username: 'admin' }
   const path = getCurrentPath()
   const isAdmin = (user.access_level || 0) >= 400
+  const isSuperAdmin = (user.access_level || 0) >= 900
 
   const navItems = [
     { label: 'Painel', route: '/admin', icon: dashboardIcon() },
@@ -27,7 +28,7 @@ export function renderAdminLayout(
     { label: 'Departamentos', route: '/admin/departments', icon: folderIcon() },
   ]
 
-  if (isAdmin) {
+  if (isSuperAdmin) {
     navItems.push({ label: 'Equipe & Acessos', route: '/admin/users', icon: userCheckIcon() })
   }
 
@@ -74,7 +75,7 @@ export function renderAdminLayout(
             <div class="admin-user-info">
               <div class="admin-user-name">${escHtml(user.name)}</div>
               <div class="admin-user-role" style="color:${isAdmin ? 'var(--ael-green-accent)' : 'var(--ael-dark-muted)'};font-weight:600;">
-                ${isAdmin ? '👑 Administrador' : '💼 Recrutador(a)'}
+                ${isSuperAdmin ? '🛡️ Super Administrador' : isAdmin ? '👑 Administrador' : '💼 Recrutador(a)'}
               </div>
             </div>
             <button class="admin-logout-btn" id="admin-logout-btn" title="Sair do painel" type="button">

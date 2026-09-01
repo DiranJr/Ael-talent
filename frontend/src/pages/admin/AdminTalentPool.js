@@ -9,7 +9,7 @@ import {
   adminGetJobs,
   adminGetTalentPool,
   adminGetTalentPoolCandidateDetail,
-  getAttachmentDownloadUrl,
+  openAdminAttachment,
 } from '../../api.js'
 import { bindAdminLayoutEvents, renderAdminLayout } from '../../components/AdminLayout.js'
 import { showToast } from '../../components/Toast.js'
@@ -294,9 +294,9 @@ function renderCandidatesRows(candidates) {
             ${
               c.attachment_id
                 ? `
-              <a href="${getAttachmentDownloadUrl(c.attachment_id)}" target="_blank" rel="noopener" class="btn-icon" title="Baixar Currículo">
+              <button type="button" class="btn-icon js-open-attachment" data-attachment-id="${c.attachment_id}" title="Baixar Currículo">
                 <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/></svg>
-              </a>`
+              </button>`
                 : ''
             }
 
@@ -375,7 +375,7 @@ function bindTalentPoolEvents(appEl, initialCandidates, jobs) {
         if (bodyEl) bodyEl.innerHTML = renderCandidateDetailHtml(cand)
       } catch (err) {
         if (bodyEl)
-          bodyEl.innerHTML = `<div style="color: var(--ael-red); padding: 1.5rem; text-align: center;">${err.message}</div>`
+          bodyEl.innerHTML = `<div style="color: var(--ael-red); padding: 1.5rem; text-align: center;">${escHtml(err.message)}</div>`
       }
       return
     }
@@ -391,6 +391,17 @@ function bindTalentPoolEvents(appEl, initialCandidates, jobs) {
       if (candName) candName.textContent = assignBtn.dataset.name || 'Candidato'
       if (candSub) candSub.textContent = `Área: ${assignBtn.dataset.area || 'Geral'}`
       assignModal.style.display = 'flex'
+      return
+    }
+
+    // 2.5 Abrir currículo (link/lista ou dentro do modal de detalhe)
+    const attachmentBtn = e.target.closest('.js-open-attachment')
+    if (attachmentBtn) {
+      try {
+        await openAdminAttachment(attachmentBtn.dataset.attachmentId)
+      } catch (err) {
+        showToast({ title: 'Erro', message: err.message || 'Não foi possível abrir o currículo.', type: 'error' })
+      }
       return
     }
 
@@ -511,9 +522,9 @@ function renderCandidateDetailHtml(c) {
           <div style="font-weight: 700; font-size: 0.875rem; color: var(--ael-ink);">Currículo Anexado</div>
           <div style="font-size: 0.75rem; color: var(--ael-muted);">${escHtml(c.original_filename || atts[0]?.original_filename || 'Documento do Candidato')}</div>
         </div>
-        <a href="${getAttachmentDownloadUrl(mainAttachmentId)}" target="_blank" rel="noopener" class="btn btn-sm btn-primary" style="gap: 0.35rem; font-size: 0.75rem; padding: 0.35rem 0.75rem;">
+        <button type="button" class="btn btn-sm btn-primary js-open-attachment" data-attachment-id="${mainAttachmentId}" style="gap: 0.35rem; font-size: 0.75rem; padding: 0.35rem 0.75rem;">
           📄 Abrir / Baixar
-        </a>
+        </button>
       </div>
     `
         : ''

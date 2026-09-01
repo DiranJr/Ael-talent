@@ -23,6 +23,36 @@ export const STATUS_MAP = {
 }
 
 /**
+ * Níveis de acesso da equipe do RH no OpenCATS `user.access_level`
+ */
+export const ACCESS_LEVEL = {
+  RECRUITER: 200,
+  ADMIN: 500,
+  SUPER_ADMIN: 900,
+}
+
+/**
+ * Resolve o rótulo de papel a partir do access_level (3 níveis: Recrutador,
+ * Administrador, Super Administrador)
+ */
+export function getUserRoleLabel(accessLevel) {
+  const level = accessLevel || 0
+  if (level >= ACCESS_LEVEL.SUPER_ADMIN) return 'Super Administrador'
+  if (level >= ACCESS_LEVEL.ADMIN) return 'Administrador'
+  return 'Recrutador'
+}
+
+/**
+ * Normaliza um access_level solicitado para um dos 3 níveis válidos do sistema
+ */
+export function resolveAccessLevel(requested) {
+  const level = parseInt(requested, 10) || 0
+  if (level >= ACCESS_LEVEL.SUPER_ADMIN) return ACCESS_LEVEL.SUPER_ADMIN
+  if (level >= ACCESS_LEVEL.ADMIN) return ACCESS_LEVEL.ADMIN
+  return ACCESS_LEVEL.RECRUITER
+}
+
+/**
  * Helper padronizado para respostas de sucesso
  */
 export function sendSuccess(res, payload = {}, message = '', statusCode = 200) {
@@ -77,6 +107,11 @@ export async function saveCandidateAttachment(dbOrConn, candidateId, file) {
   const fileSizeKb = Math.max(1, Math.round((file.size || 0) / 1024))
   const storedName = file.filename
   const originalName = file.originalname || file.filename
+
+  // Remove currículos anteriores para manter apenas o mais recente (mesmo padrão de saveCandidatePhoto)
+  await dbOrConn
+    .execute(`DELETE FROM attachment WHERE data_item_id = ? AND data_item_type = 100 AND resume = 1`, [candidateId])
+    .catch(() => {})
 
   const [result] = await dbOrConn.execute(
     `
@@ -251,6 +286,9 @@ export function formatCandidateProfile(c, extras = {}, apps = [], attachments = 
   )
   const photo_url = photoAtt ? `/api/attachments/${photoAtt.attachment_id}/download` : null
 
+  // Currículo / anexo de documento atual (requer sessão para download — ver adminDownloadAttachmentHandler)
+  const resumeAtt = attachments.find((a) => a.resume === 1)
+
   return {
     candidate_id: c.candidate_id,
     first_name: c.first_name,
@@ -280,6 +318,8 @@ export function formatCandidateProfile(c, extras = {}, apps = [], attachments = 
     source: c.source,
     photo_url,
     photo_attachment_id: photoAtt?.attachment_id || null,
+    resume_attachment_id: resumeAtt?.attachment_id || null,
+    resume_filename: resumeAtt?.original_filename || null,
     date_created: c.date_created,
     date_modified: c.date_modified,
     educations: educations.length

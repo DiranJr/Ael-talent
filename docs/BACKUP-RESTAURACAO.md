@@ -52,6 +52,24 @@ O script solicitará a digitação de `CONFIRMAR` antes de aplicar as alteraçõ
 ./scripts/restore-production.sh backups/ael_backup_20260818_030000.tar.gz --yes
 ```
 
+### 3.3 Ordem de Restauração
+
+1. Interromper a API (`docker compose stop api` ou parar o processo Node) para evitar escrita concorrente durante a restauração.
+2. Restaurar o dump do MariaDB (`cats`) via `restore-production.sh`.
+3. Restaurar o diretório de currículos (`upload/`) — o mesmo script já faz isso junto ao dump.
+4. Reiniciar a API.
+5. Executar a checagem de verificação pós-restauração (seção 3.4).
+
+### 3.4 Verificação Pós-Restauração
+
+Após qualquer restauração, confirme antes de liberar o sistema:
+
+- [ ] `GET /api/health` retorna `{"status":"ok","db":"connected"}`
+- [ ] Login administrativo funciona com uma conta conhecida
+- [ ] `SELECT COUNT(*) FROM user WHERE access_level >= 900` retorna pelo menos 1 (existe Super Admin)
+- [ ] Um currículo recente abre corretamente pelo painel do RH (confirma que os arquivos em `upload/` batem com os registros da tabela `attachment`)
+- [ ] `node scripts/test_backup_restore.js` roda sem falhas (ver seção 4)
+
 ---
 
 ## 4. TESTE DE INTEGRIDADE DE RESTAURAÇÃO EM AMBIENTE ISOLADO

@@ -6,12 +6,18 @@ import bcrypt from 'bcryptjs'
 import crypto from 'crypto'
 import { signAdminToken, verifyAdminToken } from '../auth/tokens.js'
 import { getDb } from '../db.js'
-import { sendError, sendSuccess } from '../helpers.js'
+import { getUserRoleLabel, sendError, sendSuccess } from '../helpers.js'
+import { logger } from '../logger.js'
 
 /**
  * Middleware de Autenticação para Rotas Administrativas (RH)
+ *
+ * Além de validar a assinatura/expiração do token, confirma contra o banco
+ * que a conta continua ativa e que nenhuma credencial (senha ou nível de
+ * acesso) mudou desde a emissão do token — isso revoga sessões antigas
+ * imediatamente em vez de esperar a expiração natural de até 24h.
  */
-export function adminAuth(req, res, next) {
+export async function adminAuth(req, res, next) {
   const authHeader = req.headers.authorization
   let token = null
 
@@ -25,19 +31,49 @@ export function adminAuth(req, res, next) {
     return sendError(res, 'Acesso restrito ao RH. Faça login.', 401)
   }
 
-  const user = verifyAdminToken(token)
+  const payload = verifyAdminToken(token)
 
-  if (!user) {
+  if (!payload) {
     return sendError(res, 'Sessão administrativa expirada ou inválida.', 401)
   }
 
-  req.adminUser = user
-  next()
+  try {
+    const db = await getDb()
+    const [rows] = await db.execute(
+      `SELECT access_level, is_active, credentials_changed_at FROM user WHERE user_id = ? LIMIT 1`,
+      [payload.user_id]
+    )
+
+    if (!rows.length || !rows[0].is_active) {
+      return sendError(res, 'Conta desativada ou não encontrada. Contate o Super Administrador.', 401)
+    }
+
+    const current = rows[0]
+    const tokenChangedAt = payload.credentials_changed_at || 0
+    const dbChangedAt = current.credentials_changed_at ? new Date(current.credentials_changed_at).getTime() : 0
+
+    if (tokenChangedAt < dbChangedAt || payload.access_level !== current.access_level) {
+      return sendError(res, 'Sessão revogada por alteração de credenciais. Faça login novamente.', 401)
+    }
+
+    req.adminUser = payload
+    next()
+  } catch (err) {
+    console.error('[adminAuth] Erro ao validar sessão:', err.message)
+    return sendError(res, 'Erro ao validar sessão administrativa.', 500)
+  }
 }
 
 /**
  * POST /api/admin/login
- * Autentica usuário do RH utilizando bcrypt (padrão OpenCATS) ou MD5 (legado)
+ * Autentica usuário do RH utilizando Bcrypt (padrão).
+ *
+ * Contas antigas ainda com hash MD5 (legado OpenCATS) são aceitas por
+ * exceção nesta única verificação e imediatamente migradas para Bcrypt —
+ * a senha em texto puro já está disponível neste momento (o usuário acabou
+ * de digitá-la), então o hash MD5 é substituído e não é mais necessário nos
+ * próximos logins dessa conta. `credentials_changed_at` é atualizado junto,
+ * o que também revoga qualquer sessão antiga dessa conta.
  */
 export async function adminLoginHandler(req, res) {
   try {
@@ -48,7 +84,7 @@ export async function adminLoginHandler(req, res) {
 
     const db = await getDb()
     const [users] = await db.execute(
-      `SELECT user_id, user_name, password, first_name, last_name, access_level, email
+      `SELECT user_id, user_name, password, first_name, last_name, access_level, email, is_active, credentials_changed_at
        FROM user
        WHERE user_name = ?
        LIMIT 1`,
@@ -56,26 +92,59 @@ export async function adminLoginHandler(req, res) {
     )
 
     if (!users.length) {
+      logger.warn('AUDIT: falha de login administrativo (usuário inexistente)', {
+        requestId: req.id,
+        extra: { action: 'admin.login_failed', username: username.trim(), reason: 'not_found' },
+      })
       return sendError(res, 'Usuário ou senha inválidos.', 401)
     }
 
     const user = users[0]
-    let passwordMatch = false
 
-    // 1. Verificação Bcrypt (padrão do OpenCATS moderno)
+    if (!user.is_active) {
+      logger.warn('AUDIT: falha de login administrativo (conta desativada)', {
+        requestId: req.id,
+        extra: { action: 'admin.login_failed', user_id: user.user_id, reason: 'inactive' },
+      })
+      return sendError(res, 'Esta conta está desativada. Contate o Super Administrador.', 401)
+    }
+
+    let passwordMatch = false
+    let migratedFromMd5 = false
+
+    // 1. Verificação Bcrypt (padrão do sistema)
     if (user.password.startsWith('$2y$') || user.password.startsWith('$2a$') || user.password.startsWith('$2b$')) {
       const normalizedHash = user.password.replace(/^\$2y\$/, '$2a$')
       passwordMatch = bcrypt.compareSync(password, normalizedHash)
     } else {
-      // 2. Verificação MD5 com timingSafeEqual (legado OpenCATS)
+      // 2. Verificação MD5 com timingSafeEqual (legado OpenCATS) — exceção única de migração
       const md5Pass = crypto.createHash('md5').update(password).digest('hex')
       if (user.password.length === md5Pass.length) {
         passwordMatch = crypto.timingSafeEqual(Buffer.from(user.password, 'utf8'), Buffer.from(md5Pass, 'utf8'))
       }
+      if (passwordMatch) migratedFromMd5 = true
     }
 
     if (!passwordMatch) {
+      logger.warn('AUDIT: falha de login administrativo (senha incorreta)', {
+        requestId: req.id,
+        extra: { action: 'admin.login_failed', user_id: user.user_id, reason: 'bad_password' },
+      })
       return sendError(res, 'Usuário ou senha inválidos.', 401)
+    }
+
+    let credentialsChangedAt = user.credentials_changed_at ? new Date(user.credentials_changed_at).getTime() : 0
+
+    if (migratedFromMd5) {
+      const rehashed = await bcrypt.hash(password, 10)
+      const now = new Date()
+      await db.execute(`UPDATE user SET password = ?, credentials_changed_at = ? WHERE user_id = ?`, [
+        rehashed,
+        now,
+        user.user_id,
+      ])
+      credentialsChangedAt = now.getTime()
+      console.warn(`[auth] Conta "${user.user_name}" migrada de MD5 para Bcrypt no login.`)
     }
 
     // Cria token assinado com expiração de 24h
@@ -83,6 +152,12 @@ export async function adminLoginHandler(req, res) {
       user_id: user.user_id,
       user_name: user.user_name,
       access_level: user.access_level,
+      credentials_changed_at: credentialsChangedAt,
+    })
+
+    logger.info('AUDIT: login administrativo realizado', {
+      requestId: req.id,
+      extra: { action: 'admin.login', user_id: user.user_id, access_level: user.access_level },
     })
 
     return sendSuccess(
@@ -99,8 +174,9 @@ export async function adminLoginHandler(req, res) {
           email: user.email || '',
           access_level: user.access_level,
           accessLevel: user.access_level,
-          role: user.access_level >= 400 ? 'Administrador' : 'Recrutador',
+          role: getUserRoleLabel(user.access_level),
           is_admin: user.access_level >= 400,
+          is_super_admin: user.access_level >= 900,
         },
       },
       'Login realizado com sucesso!'

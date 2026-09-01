@@ -8,12 +8,15 @@ import fs from 'fs'
 import path from 'path'
 import { fileURLToPath } from 'url'
 import { getDb } from './server/db.js'
-import { signAdminToken } from './server/auth/tokens.js'
 import { formatWhatsAppUrl, STATUS_MAP } from './server/helpers.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const API_PORT = 3001
-const ADMIN_TOKEN = signAdminToken({ user_id: 1, user_name: 'admin', access_level: 500 })
+// Obtido via login real no início da suíte (ver runHomologationSuite) — um token
+// forjado localmente com signAdminToken fica desatualizado em relação ao
+// access_level e ao credentials_changed_at reais gravados no banco, e é
+// corretamente revogado pelo adminAuth (ver Fase 07 — Revogação de Sessão).
+let ADMIN_TOKEN = null
 
 function apiRequest({ method = 'GET', path: reqPath, body = null, headers = {}, isMultipart = false }) {
   return new Promise((resolve, reject) => {
@@ -95,6 +98,16 @@ async function runHomologationSuite() {
 
   const results = []
   const db = await getDb()
+
+  const loginRes = await apiRequest({
+    method: 'POST',
+    path: '/api/admin/login',
+    body: { username: 'admin', password: 'admin' },
+  })
+  ADMIN_TOKEN = loginRes.data?.token
+  if (!ADMIN_TOKEN) {
+    throw new Error(`Não foi possível autenticar o admin de testes: ${JSON.stringify(loginRes.data)}`)
+  }
 
   try {
     // ──────────────────────────────────────────────────────────────────
@@ -265,6 +278,7 @@ function createValidPdfBuffer(title = 'Curriculo do Candidato - A&L Talent') {
       joborder_id: '1', // Assistente Administrativo
       city: 'Belo Horizonte',
       state: 'MG',
+      consent_lgpd: '1',
     })
     const appRes1 = await apiRequest({ method: 'POST', path: '/api/apply', body: b1, headers: { 'Content-Type': c1 }, isMultipart: true })
 
@@ -276,6 +290,7 @@ function createValidPdfBuffer(title = 'Curriculo do Candidato - A&L Talent') {
       joborder_id: '3', // Engenheiro Civil
       city: 'Parauapebas',
       state: 'PA',
+      consent_lgpd: '1',
     })
     const appRes2 = await apiRequest({ method: 'POST', path: '/api/apply', body: b2, headers: { 'Content-Type': c2 }, isMultipart: true })
 

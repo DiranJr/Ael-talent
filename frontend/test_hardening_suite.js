@@ -258,6 +258,7 @@ async function runHardeningTests() {
       city: 'Parauapebas',
       state: 'PA',
       password: 'senhaTentativaSobrescrever999',
+      consent_lgpd: 'true',
     }
   })
 
@@ -445,6 +446,7 @@ async function runHardeningTests() {
       city: 'Parauapebas',
       state: 'PA',
       password: 'senhaValida12345',
+      consent_lgpd: 'true',
     }
   })
   const bruteCandId = regBrute.body?.candidate_id
@@ -513,7 +515,7 @@ async function runHardeningTests() {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       skipBypass: true,
-      body: { email: `rate_limit_probe_${i}@teste.com` }
+      body: { email: 'rate_limit_probe@teste.com' }
     })
     if (rlRes.status === 429) {
       hitRateLimit = true

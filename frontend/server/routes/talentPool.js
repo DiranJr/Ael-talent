@@ -58,7 +58,7 @@ async function getFormattedCandidate(db, candidateId) {
   )
 
   const [attachments] = await db.query(
-    `SELECT attachment_id, title, original_filename, stored_filename, content_type, file_size_kb, date_created
+    `SELECT attachment_id, title, original_filename, stored_filename, content_type, resume, file_size_kb, date_created
      FROM attachment
      WHERE data_item_type = 100 AND data_item_id = ?
      ORDER BY date_created DESC`,
@@ -88,10 +88,10 @@ router.get('/lookup', async (req, res) => {
 
     const cleanEmail = email.trim().toLowerCase()
     const db = await getDb()
-    const [cand] = await db.query(
-      'SELECT candidate_id FROM candidate WHERE email1 = ? OR email2 = ? LIMIT 1',
-      [cleanEmail, cleanEmail]
-    )
+    const [cand] = await db.query('SELECT candidate_id FROM candidate WHERE email1 = ? OR email2 = ? LIMIT 1', [
+      cleanEmail,
+      cleanEmail,
+    ])
 
     return res.json({
       status: 'ok',
@@ -652,6 +652,16 @@ router.post(
         return sendError(res, 'Preencha os campos obrigatórios: Nome, Sobrenome, E-mail e WhatsApp/Telefone.', 400)
       }
 
+      // Consentimento LGPD é obrigatório — validado também no servidor, não apenas no formulário
+      if (!['true', '1', true, 1].includes(consent_lgpd)) {
+        await conn.rollback()
+        return sendError(
+          res,
+          'É necessário concordar com o Termo de Consentimento (LGPD) para concluir o cadastro.',
+          400
+        )
+      }
+
       const cleanEmail = email.trim().toLowerCase()
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
         await conn.rollback()
@@ -825,8 +835,11 @@ router.post(
       if (job_id) {
         const jobId = parseInt(job_id)
         if (jobId) {
-          const [jobCheck] = await conn.query('SELECT title FROM joborder WHERE joborder_id = ?', [jobId])
-          if (jobCheck.length > 0) {
+          const [jobCheck] = await conn.query('SELECT title, status, public FROM joborder WHERE joborder_id = ?', [
+            jobId,
+          ])
+          const jobIsOpen = jobCheck.length > 0 && (jobCheck[0].status === 'Active-Share' || jobCheck[0].public === 1)
+          if (jobIsOpen) {
             appliedJobTitle = jobCheck[0].title
 
             const [existsInJob] = await conn.query(
@@ -902,6 +915,17 @@ router.post(
     } catch (err) {
       await conn.rollback()
       console.error('Erro no cadastro do Banco de Talentos:', err)
+
+      // Corrida entre dois cadastros simultâneos com o mesmo e-mail (ex.: duplo
+      // clique) — o índice único de candidate.email1 é quem decide por último.
+      if (err.code === 'ER_DUP_ENTRY') {
+        return sendError(
+          res,
+          'Este e-mail já possui cadastro em nosso sistema. Por favor, acesse a Área do Candidato para entrar com sua senha ou recuperar seu acesso.',
+          409
+        )
+      }
+
       return sendError(res, 'Erro interno ao processar cadastro.', 500)
     } finally {
       conn.release()
@@ -930,6 +954,67 @@ router.post('/photo', candidateAuth, upload.single('photo'), async (req, res) =>
   } catch (err) {
     console.error('Erro ao salvar foto de perfil:', err)
     return sendError(res, 'Erro ao salvar foto de perfil.', 500)
+  }
+})
+
+// ============================================================================
+// SOLICITAÇÃO DE EXCLUSÃO DE CONTA (LGPD)
+// ============================================================================
+// A exclusão não é automática: os dados do candidato podem estar vinculados a
+// processos seletivos em andamento ou concluídos que a A&L Engenharia precisa
+// reter por obrigação legal/auditoria (integridade relacional do OpenCATS).
+// Em vez disso, registramos a solicitação como atividade no perfil do
+// candidato, visível ao RH no painel administrativo, para análise manual.
+router.post('/request-deletion', candidateAuth, async (req, res) => {
+  try {
+    const db = await getDb()
+    await db.execute(
+      `
+      INSERT INTO activity (data_item_type, data_item_id, entered_by, date_occurred, date_created, date_modified, type, notes)
+      VALUES (100, ?, ?, NOW(), NOW(), NOW(), 100, ?)
+    `,
+      [
+        req.candidate.candidate_id,
+        req.candidate.candidate_id,
+        `[LGPD] Candidato solicitou exclusão da conta e dos dados pessoais em ${new Date().toLocaleString('pt-BR')}. Requer análise e ação manual do RH.`,
+      ]
+    )
+
+    return sendSuccess(
+      res,
+      {},
+      'Sua solicitação de exclusão foi registrada. Nossa equipe de RH entrará em contato para confirmar o andamento.'
+    )
+  } catch (err) {
+    console.error('Erro ao registrar solicitação de exclusão:', err)
+    return sendError(res, 'Erro ao registrar solicitação de exclusão.', 500)
+  }
+})
+
+// ============================================================================
+// UPLOAD EXCLUSIVO DE CURRÍCULO (PORTAL DO CANDIDATO)
+// ============================================================================
+router.post('/resume', candidateAuth, upload.single('resume'), async (req, res) => {
+  if (!req.file) {
+    return sendError(res, 'Nenhum arquivo de currículo foi enviado.', 400)
+  }
+
+  const v = await validateUploadedFile(req.file.path, req.file.originalname)
+  if (!v.valid) {
+    return sendError(res, v.error || 'Arquivo de currículo inválido.', 400)
+  }
+
+  const db = await getDb()
+  try {
+    const resumeId = await saveCandidateAttachment(db, req.candidate.candidate_id, req.file)
+    return sendSuccess(
+      res,
+      { resume_attachment_id: resumeId, resume_filename: req.file.originalname },
+      'Currículo atualizado com sucesso!'
+    )
+  } catch (err) {
+    console.error('Erro ao salvar currículo:', err)
+    return sendError(res, 'Erro ao salvar currículo.', 500)
   }
 })
 

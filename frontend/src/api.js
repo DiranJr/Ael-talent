@@ -171,16 +171,39 @@ export async function adminGetCandidates({ joborder_id = '', status = '', search
   return apiFetch(`/admin/candidates${qs}`)
 }
 
-/** Detalhe completo de um candidato */
-export async function adminGetCandidateDetail(id) {
-  return apiFetch(`/admin/candidates/${id}`)
+/**
+ * Solicita um token de download temporário (3 min, uso único) para um anexo
+ * e devolve a URL final pronta para abrir. Substitui o antigo padrão de
+ * embutir o token de sessão diretamente na URL (Fase 03 — tokens de download).
+ */
+async function requestAttachmentDownloadUrl(id, { asAdmin }) {
+  const token = asAdmin ? getAdminToken() : getCandidateToken()
+  if (!token) throw new Error('Sessão expirada. Faça login novamente.')
+
+  const mintPath = asAdmin ? `/admin/attachments/${id}/download-token` : `/attachments/${id}/download-token`
+  const res = await fetch(`${API_BASE}${mintPath}`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}` },
+  })
+  const data = await res.json().catch(() => ({}))
+  if (!res.ok) {
+    throw new Error(data.message || 'Não foi possível gerar o link de download.')
+  }
+
+  const downloadPath = asAdmin ? `/admin/attachments/${id}/download` : `/attachments/${id}/download`
+  return `${API_BASE}${downloadPath}?dl=${encodeURIComponent(data.download_token)}`
 }
 
-/** Retorna a URL segura para download ou visualização de currículo/anexo */
-export function getAttachmentDownloadUrl(id) {
-  if (!id) return ''
-  const token = getAdminToken()
-  return `/api/admin/attachments/${id}/download${token ? `?token=${encodeURIComponent(token)}` : ''}`
+/** Abre o currículo/anexo de um candidato em nova aba (painel do RH) */
+export async function openAdminAttachment(id) {
+  const url = await requestAttachmentDownloadUrl(id, { asAdmin: true })
+  window.open(url, '_blank', 'noopener')
+}
+
+/** Abre o próprio currículo em nova aba (portal do candidato) */
+export async function openCandidateAttachment(id) {
+  const url = await requestAttachmentDownloadUrl(id, { asAdmin: false })
+  window.open(url, '_blank', 'noopener')
 }
 
 /** Alterar status do candidato no processo seletivo */
@@ -229,6 +252,14 @@ export async function adminUpdateUser(id, userData) {
 
 export async function adminDeleteUser(id) {
   return apiFetch(`/admin/users/${id}`, { method: 'DELETE' })
+}
+
+/** Ativa ou desativa um usuário sem excluí-lo (soft-delete) */
+export async function adminSetUserStatus(id, isActive) {
+  return apiFetch(`/admin/users/${id}/status`, {
+    method: 'PATCH',
+    body: JSON.stringify({ is_active: isActive }),
+  })
 }
 
 // ─── Banco de Talentos ─────────────────────────────────────────
@@ -356,19 +387,20 @@ export async function candidateForgotPassword(email) {
   })
 }
 
-/** Solicitar link de primeiro acesso */
-export async function candidateFirstAccess(email) {
-  return apiFetch('/talent-pool/first-access', {
-    method: 'POST',
-    body: JSON.stringify({ email }),
-  })
-}
-
 /** Redefinir senha com token de recuperação */
 export async function candidateResetPassword(token, password) {
   return apiFetch('/talent-pool/reset-password', {
     method: 'POST',
     body: JSON.stringify({ token, password }),
+  })
+}
+
+/** Solicita a exclusão da conta e dos dados pessoais (LGPD) — análise manual pelo RH */
+export async function candidateRequestDeletion() {
+  const token = getCandidateToken()
+  return apiFetch('/talent-pool/request-deletion', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}` },
   })
 }
 
@@ -387,6 +419,25 @@ export async function uploadCandidatePhoto(file) {
   const data = await res.json()
   if (!res.ok) {
     throw new Error(data.message || 'Erro ao enviar foto de perfil.')
+  }
+  return data
+}
+
+/** Upload/atualização do currículo do candidato */
+export async function uploadCandidateResume(file) {
+  const token = getCandidateToken()
+  const formData = new FormData()
+  formData.append('resume', file)
+  const res = await fetch('/api/talent-pool/resume', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+    },
+    body: formData,
+  })
+  const data = await res.json()
+  if (!res.ok) {
+    throw new Error(data.message || 'Erro ao enviar currículo.')
   }
   return data
 }

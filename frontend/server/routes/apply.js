@@ -4,11 +4,11 @@
  */
 
 import { getDb } from '../db.js'
-import { saveCandidateAttachment, sendError, sendSuccess } from '../helpers.js'
+import { saveCandidateAttachment, saveCandidateExtraField, sendError, sendSuccess } from '../helpers.js'
 import { validateUploadedFile } from '../upload.js'
 
 export async function applyHandler(req, res) {
-  const { name, email, phone, joborder_id, city, state, message } = req.body
+  const { name, email, phone, joborder_id, city, state, message, consent_lgpd } = req.body
 
   const resumeFile = req.file
 
@@ -23,12 +23,36 @@ export async function applyHandler(req, res) {
     return sendError(res, 'Preencha todos os campos obrigatórios: Nome, E-mail, Telefone e Vaga.', 400)
   }
 
+  if (!['true', '1', true, 1].includes(consent_lgpd)) {
+    return sendError(
+      res,
+      'É necessário concordar com o tratamento dos dados pessoais (LGPD) para enviar a candidatura.',
+      400
+    )
+  }
+
   const jobId = parseInt(joborder_id)
   if (isNaN(jobId)) {
     return sendError(res, 'ID da vaga inválido.', 400)
   }
 
   const db = await getDb()
+
+  // Confirma que a vaga existe e está aberta para candidaturas antes de abrir
+  // a transação — evita criar candidate_joborder órfão (vaga inexistente) ou
+  // candidatura em vaga já encerrada/pausada.
+  const [jobRows] = await db.execute(`SELECT joborder_id, status, public FROM joborder WHERE joborder_id = ? LIMIT 1`, [
+    jobId,
+  ])
+  if (jobRows.length === 0) {
+    return sendError(res, 'Vaga não encontrada.', 404)
+  }
+  const job = jobRows[0]
+  const jobIsOpen = job.status === 'Active-Share' || job.public === 1
+  if (!jobIsOpen) {
+    return sendError(res, 'Esta vaga não está mais aceitando candidaturas.', 409)
+  }
+
   const conn = await db.getConnection()
   let candidateId = null
 
@@ -141,6 +165,14 @@ export async function applyHandler(req, res) {
       attachmentId = await saveCandidateAttachment(conn, candidateId, resumeFile)
     }
 
+    // 6.1 Registra evidência do consentimento LGPD (data + IP)
+    await saveCandidateExtraField(
+      conn,
+      candidateId,
+      'Consentimento LGPD',
+      `Autorizado em ${new Date().toLocaleString('pt-BR')} (IP: ${req.ip || '127.0.0.1'})`
+    )
+
     // 7. Registra atividade
     await conn
       .execute(
@@ -183,6 +215,12 @@ export async function applyHandler(req, res) {
         const fs = await import('fs/promises')
         await fs.unlink(resumeFile.path)
       } catch (_) {}
+    }
+
+    // Corrida entre duas candidaturas simultâneas com o mesmo e-mail (ex.: duplo
+    // clique) — o índice único de candidate.email1 é quem decide por último.
+    if (err.code === 'ER_DUP_ENTRY') {
+      return sendError(res, 'Este e-mail já possui um cadastro em andamento. Tente novamente em instantes.', 409)
     }
 
     return sendError(res, 'Erro ao processar candidatura. Tente novamente.', 500)

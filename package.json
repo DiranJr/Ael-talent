@@ -1,0 +1,13 @@
+{
+  "name": "ael-talent-starter",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "npm --prefix frontend run dev",
+    "dev:all": "npm --prefix frontend run dev:all",
+    "server": "npm --prefix frontend run server",
+    "build": "npm --prefix frontend run build",
+    "lint": "npm --prefix frontend run lint",
+    "test": "npm --prefix frontend run test:all"
+  }
+}

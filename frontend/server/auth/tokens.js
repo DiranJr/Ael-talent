@@ -101,6 +101,60 @@ export function verifyAdminToken(token) {
   }
 }
 
+const DOWNLOAD_TOKEN_TTL_MS = 3 * 60 * 1000 // 3 minutos
+// Assinado com a mesma chave dos tokens de RH: o formato do payload (typ/subjectId/attachmentId,
+// sem user_id/candidate_id) já o torna incompatível com verifyAdminToken/verifyCandidateToken —
+// não pode ser reaproveitado em nenhuma outra rota autenticada.
+const DOWNLOAD_SECRET = ADMIN_SECRET
+
+/**
+ * Emite um token de download de curta duração (3 min), válido para um único
+ * anexo e um único solicitante — não deve ser reaproveitado em nenhuma outra
+ * rota da API. Substitui o uso do token de sessão principal em URLs de
+ * download (Fase 03 — Tokens temporários para download).
+ * @param {{ subjectType: 'admin'|'candidate', subjectId: number, attachmentId: number }} params
+ */
+export function signDownloadToken({ subjectType, subjectId, attachmentId }) {
+  const tokenData = {
+    typ: 'dl',
+    subjectType,
+    subjectId,
+    attachmentId,
+    exp: Date.now() + DOWNLOAD_TOKEN_TTL_MS,
+  }
+  const data = Buffer.from(JSON.stringify(tokenData)).toString('base64url')
+  const sig = crypto.createHmac('sha256', DOWNLOAD_SECRET).update(data).digest('base64url')
+  return `${data}.${sig}`
+}
+
+/**
+ * Valida um token de download: assinatura, expiração, tipo (`typ === 'dl'`)
+ * e, opcionalmente, se corresponde ao `attachmentId` esperado da URL.
+ */
+export function verifyDownloadToken(token, expectedAttachmentId = null) {
+  if (!token || typeof token !== 'string') return null
+  const parts = token.split('.')
+  if (parts.length !== 2) return null
+  const [data, sig] = parts
+  if (!data || !sig) return null
+
+  const expectedSig = crypto.createHmac('sha256', DOWNLOAD_SECRET).update(data).digest('base64url')
+  const a = Buffer.from(sig)
+  const b = Buffer.from(expectedSig)
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null
+
+  try {
+    const payload = JSON.parse(Buffer.from(data, 'base64url').toString('utf8'))
+    if (!payload || typeof payload !== 'object' || payload.typ !== 'dl') return null
+    if (!payload.exp || typeof payload.exp !== 'number' || Date.now() > payload.exp) return null
+    if (!payload.attachmentId || !payload.subjectId || !payload.subjectType) return null
+    if (expectedAttachmentId != null && payload.attachmentId !== expectedAttachmentId) return null
+    return payload
+  } catch {
+    return null
+  }
+}
+
 /**
  * Gera código de verificação de 6 dígitos para recuperação de senha e seu hash SHA-256
  * @returns {{ code: string, token: string, tokenHash: string, expiresAt: Date }}

@@ -3,6 +3,14 @@
  * API proxy entre o Vite SPA e o banco OpenCATS (MariaDB)
  */
 
+// Precisa ser o PRIMEIRO import do processo: vários módulos (ex.: auth/rateLimit.js)
+// leem process.env.NODE_ENV/segredos no próprio carregamento (nível de módulo), não
+// por requisição. Se dotenv carregasse depois — como acontecia antes, apenas como
+// efeito colateral de importar db.js mais abaixo na cadeia — esses módulos liam
+// variáveis de ambiente ainda vazias e nunca mais recalculavam (limiters de rate
+// limiting ficavam presos nos limites de desenvolvimento mesmo em produção).
+import 'dotenv/config'
+
 import crypto from 'node:crypto'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -26,6 +34,7 @@ import {
   adminGetCandidateDetailHandler,
   adminGetCandidatesHandler,
   adminUpdateCandidateStatusHandler,
+  mintAttachmentDownloadTokenHandler,
 } from './routes/adminCandidates.js'
 import {
   adminCreateJobHandler,
@@ -49,11 +58,22 @@ const PORT = process.env.PORT || 3001
 // Permite que o Express identifique corretamente os IPs de clientes atrás do proxy reverso
 app.set('trust proxy', process.env.TRUST_PROXY ? Number(process.env.TRUST_PROXY) : 1)
 
-// ─── Validação de Prontidão de Produção (Fail-Fast) ─────────────
-if (process.env.NODE_ENV === 'production') {
-  const candidateSecret = process.env.SESSION_SECRET || ''
-  const adminSecret = process.env.ADMIN_SESSION_SECRET || process.env.SESSION_SECRET || ''
+// ─── Validação de Ambiente no Boot (Fail-Fast) ──────────────────
+// NODE_ENV passa a ser OBRIGATÓRIO em qualquer ambiente: elimina o risco de
+// um deploy de produção herdar silenciosamente o comportamento permissivo de
+// desenvolvimento (CORS relaxado, mensagens de erro detalhadas) só porque a
+// variável não foi definida.
+const VALID_NODE_ENVS = new Set(['production', 'development', 'test'])
 
+if (!VALID_NODE_ENVS.has(process.env.NODE_ENV)) {
+  logger.error(
+    `CRÍTICO: NODE_ENV ausente ou inválido ("${process.env.NODE_ENV || ''}"). Defina NODE_ENV=production, development ou test. O processo será encerrado.`,
+    { error: new Error('NODE_ENV ausente ou inválido.') }
+  )
+  process.exit(1)
+}
+
+if (process.env.NODE_ENV === 'production') {
   const weakSecrets = new Set([
     'changeme',
     'secret',
@@ -64,6 +84,9 @@ if (process.env.NODE_ENV === 'production') {
     'ael_talent_candidate_secret_2024',
     'ael_talent_admin_secret_2024',
   ])
+
+  const candidateSecret = process.env.SESSION_SECRET || ''
+  const adminSecret = process.env.ADMIN_SESSION_SECRET || process.env.SESSION_SECRET || ''
 
   if (!candidateSecret || candidateSecret.length < 32 || weakSecrets.has(candidateSecret.toLowerCase())) {
     logger.error('CRÍTICO: SESSION_SECRET inseguro ou ausente em produção! O processo será encerrado.', {
@@ -77,6 +100,31 @@ if (process.env.NODE_ENV === 'production') {
       error: new Error('ADMIN_SESSION_SECRET fraco ou padrão detectado.'),
     })
     process.exit(1)
+  }
+
+  const requiredProdVars = ['DB_HOST', 'DB_NAME', 'DB_USER', 'DB_PASS', 'APP_URL']
+  const missingVars = requiredProdVars.filter((key) => !process.env[key]?.trim())
+  if (missingVars.length) {
+    logger.error(
+      `CRÍTICO: variáveis obrigatórias ausentes em produção: ${missingVars.join(', ')}. O processo será encerrado.`,
+      {
+        error: new Error('Variáveis de ambiente obrigatórias ausentes.'),
+      }
+    )
+    process.exit(1)
+  }
+
+  if (!/^https:\/\//.test(process.env.APP_URL || '')) {
+    logger.error('CRÍTICO: APP_URL deve usar HTTPS em produção. O processo será encerrado.', {
+      error: new Error('APP_URL sem HTTPS em produção.'),
+    })
+    process.exit(1)
+  }
+
+  if (!process.env.SMTP_USER || !process.env.SMTP_PASS) {
+    logger.warn(
+      'SMTP_USER/SMTP_PASS não configurados em produção — recuperação de senha por e-mail ficará indisponível.'
+    )
   }
 }
 
@@ -111,24 +159,51 @@ app.use((_req, res, next) => {
   next()
 })
 
-const allowedOrigins = (process.env.CORS_ORIGIN || 'http://localhost:5173,http://localhost:3001,http://localhost:8000')
+const allowedOrigins = (
+  process.env.CORS_ORIGIN ||
+  'http://localhost:5173,http://localhost:5174,http://localhost:5175,http://localhost:3001,http://localhost:8000'
+)
   .split(',')
   .map((o) => o.trim())
 
+// Aplicado apenas às rotas /api — os assets estáticos do próprio SPA (JS/CSS
+// servidos por express.static mais abaixo) NUNCA devem passar por checagem de
+// CORS: o navegador envia `Origin` nessas requisições só porque o script de
+// entrada usa `type="module" crossorigin`, mesmo sendo sempre same-origin
+// (mesmo host/porta que serviu o HTML). Aplicar CORS globalmente aqui já
+// causou os próprios assets do SPA serem bloqueados em modo produção.
+//
+// A própria origem que está servindo a requisição (protocolo + host, deduzido
+// de req) é SEMPRE permitida, independente de CORS_ORIGIN — CORS existe para
+// restringir acesso de OUTRAS origens; nunca deveria poder quebrar o SPA
+// conversando com sua própria API só porque um operador esqueceu de manter
+// CORS_ORIGIN sincronizado com APP_URL (isso já aconteceu em homologação: o
+// front inteiro parou de funcionar porque CORS_ORIGIN não batia com o host
+// real). Usa a forma de opções dinâmicas do pacote `cors` para ter acesso a
+// `req` dentro do callback de origem.
 app.use(
-  cors({
-    origin: (origin, callback) => {
-      if (!origin || allowedOrigins.includes(origin)) {
-        return callback(null, true)
-      }
-      return callback(new Error('Origem não permitida pela política de CORS.'))
-    },
-    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
-    allowedHeaders:
-      process.env.NODE_ENV === 'test'
-        ? ['Content-Type', 'Authorization', 'x-test-bypass', 'x-request-id']
-        : ['Content-Type', 'Authorization', 'x-request-id'],
-    exposedHeaders: ['x-request-id'],
+  '/api',
+  cors((req, next) => {
+    const selfOrigin = `${req.protocol}://${req.get('host')}`
+    next(null, {
+      origin: (origin, callback) => {
+        if (
+          !origin ||
+          origin === selfOrigin ||
+          allowedOrigins.includes(origin) ||
+          (process.env.NODE_ENV !== 'production' && /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin))
+        ) {
+          return callback(null, true)
+        }
+        return callback(new Error('Origem não permitida pela política de CORS.'))
+      },
+      methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
+      allowedHeaders:
+        process.env.NODE_ENV === 'test'
+          ? ['Content-Type', 'Authorization', 'x-test-bypass', 'x-request-id']
+          : ['Content-Type', 'Authorization', 'x-request-id'],
+      exposedHeaders: ['x-request-id'],
+    })
   })
 )
 
@@ -176,8 +251,14 @@ app.delete('/api/admin/jobs/:id', adminAuth, adminDeleteJobHandler)
 app.get('/api/admin/candidates', adminAuth, adminGetCandidatesHandler)
 app.get('/api/admin/candidates/:id', adminAuth, adminGetCandidateDetailHandler)
 app.patch('/api/admin/candidates/:candidateId/jobs/:jobId/status', adminAuth, adminUpdateCandidateStatusHandler)
-app.get('/api/admin/attachments/:id/download', adminAuth, adminDownloadAttachmentHandler)
+// A autorização de documentos (currículos) é feita dentro do handler via token
+// de download temporário (?dl=) — não pela sessão de RH, para que o link
+// funcione em navegação direta (<a>/nova aba), que não envia Authorization.
+app.get('/api/admin/attachments/:id/download', adminDownloadAttachmentHandler)
 app.get('/api/attachments/:id/download', adminDownloadAttachmentHandler)
+// Emissão de token de download temporário (a própria rota autentica RH/candidato — ver handler)
+app.post('/api/admin/attachments/:id/download-token', mintAttachmentDownloadTokenHandler)
+app.post('/api/attachments/:id/download-token', mintAttachmentDownloadTokenHandler)
 
 // Departamentos (Protegido)
 app.get('/api/admin/departments', adminAuth, adminGetDepartmentsHandler)
@@ -201,7 +282,29 @@ app.get('*', (req, res) => {
 })
 
 // ─── Middleware Centralizado de Tratamento de Erros ─────────────
+const MULTER_ERROR_MESSAGES = {
+  LIMIT_FILE_SIZE: 'O arquivo excede o limite máximo permitido de 5MB.',
+  LIMIT_UNEXPECTED_FILE: 'Campo de arquivo inesperado no envio.',
+  LIMIT_FILE_COUNT: 'Envie apenas um arquivo por vez.',
+}
+
 app.use((err, req, res, _next) => {
+  // Erros de upload (Multer) são erro do cliente (400), não falha interna (500)
+  if (err.name === 'MulterError') {
+    logger.warn(`Upload rejeitado: ${err.code}`, { requestId: req.id, route: req.originalUrl, method: req.method })
+    return sendError(res, MULTER_ERROR_MESSAGES[err.code] || 'Falha no upload do arquivo.', 400)
+  }
+
+  // Origem rejeitada pela política de CORS é um bloqueio do cliente (403), não falha interna (500)
+  if (err.message === 'Origem não permitida pela política de CORS.') {
+    logger.warn('Requisição bloqueada pela política de CORS', {
+      requestId: req.id,
+      route: req.originalUrl,
+      method: req.method,
+    })
+    return sendError(res, err.message, 403)
+  }
+
   logger.error(`Erro não tratado na requisição: ${err.message}`, {
     requestId: req.id,
     error: err,

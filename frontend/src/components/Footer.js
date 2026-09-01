@@ -33,6 +33,7 @@ export function renderFooter() {
             <li><a href="#/talent-pool">Banco de Talentos</a></li>
             <li><a href="#/candidato" style="color:var(--ael-green-accent);font-weight:600;">Área do Candidato 👤</a></li>
             <li><a href="#/admin" style="color:rgba(255,255,255,0.65);">Painel do RH 🔒</a></li>
+            <li><a href="#/privacidade">Política de Privacidade</a></li>
           </ul>
         </div>
 

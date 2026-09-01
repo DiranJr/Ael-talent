@@ -4,10 +4,12 @@
 
 import http from 'http'
 import { getDb } from './server/db.js'
-import { signAdminToken } from './server/auth/tokens.js'
 
 const API_PORT = 3001
-const ADMIN_TOKEN = signAdminToken({ user_id: 1, user_name: 'admin', access_level: 500, first_name: 'Administrador', last_name: 'Geral' })
+// Obtido via login real em runRecruiterFeatureTest — um token forjado localmente
+// fica desatualizado em relação ao access_level/credentials_changed_at reais e é
+// corretamente revogado pelo adminAuth (ver Fase 07 — Revogação de Sessão).
+let ADMIN_TOKEN = null
 
 function apiRequest({ method = 'GET', path: reqPath, body = null, token = null }) {
   return new Promise((resolve, reject) => {
@@ -61,6 +63,16 @@ async function runRecruiterFeatureTest() {
 
   const results = []
   const db = await getDb()
+
+  const loginRes0 = await apiRequest({
+    method: 'POST',
+    path: '/api/admin/login',
+    body: { username: 'admin', password: 'admin' },
+  })
+  ADMIN_TOKEN = loginRes0.data?.token
+  if (!ADMIN_TOKEN) {
+    throw new Error(`Não foi possível autenticar o admin de testes: ${JSON.stringify(loginRes0.data)}`)
+  }
 
   let newUserId = null
   let jobId = null

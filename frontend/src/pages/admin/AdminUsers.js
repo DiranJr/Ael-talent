@@ -3,7 +3,14 @@
  * Rota: #/admin/users
  */
 
-import { adminCreateUser, adminDeleteUser, adminGetUsers, adminUpdateUser, getAdminUser } from '../../api.js'
+import {
+  adminCreateUser,
+  adminDeleteUser,
+  adminGetUsers,
+  adminSetUserStatus,
+  adminUpdateUser,
+  getAdminUser,
+} from '../../api.js'
 import { renderAdminLayout } from '../../components/AdminLayout.js'
 import { showToast } from '../../components/Toast.js'
 
@@ -14,12 +21,17 @@ function escHtml(str) {
 
 export async function renderAdminUsers(params, appEl) {
   const currentUser = getAdminUser() || {}
-  const isAdmin = (currentUser.access_level || 0) >= 400
+  const isSuperAdmin = (currentUser.access_level || 0) >= 900
 
   let users = []
   let isLoading = true
 
   async function loadData() {
+    if (!isSuperAdmin) {
+      isLoading = false
+      render()
+      return
+    }
     try {
       const res = await adminGetUsers()
       users = res.users || []
@@ -32,14 +44,26 @@ export async function renderAdminUsers(params, appEl) {
   }
 
   function render() {
-    const topActions = isAdmin
-      ? `
+    if (!isSuperAdmin) {
+      appEl.innerHTML = renderAdminLayout(
+        `
+        <div class="empty-state">
+          <div class="empty-state-icon">🔒</div>
+          <h3>Acesso Restrito</h3>
+          <p>A gestão da equipe e criação de acessos é exclusiva do Super Administrador. Fale com o responsável pela conta principal caso precise de um novo acesso.</p>
+        </div>
+      `,
+        { title: 'Equipe & Recrutadores', activeRoute: '/admin/users' }
+      )
+      return
+    }
+
+    const topActions = `
       <button class="btn btn-primary btn-sm" id="btn-create-user">
         <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><line x1="19" x2="19" y1="8" y2="14"/><line x1="22" x2="16" y1="11" y2="11"/></svg>
         <span>Novo Recrutador / Acesso</span>
       </button>
     `
-      : ''
 
     const contentHtml = `
       <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1.5rem; flex-wrap: wrap; gap: 1rem;">
@@ -73,9 +97,13 @@ export async function renderAdminUsers(params, appEl) {
           ${users
             .map((u) => {
               const isSelf = u.user_id === currentUser.user_id
+              const isUserSuperAdmin = u.access_level >= 900
               const isUserAdmin = u.access_level >= 400
+              const isUserActive = u.is_active !== 0 && u.is_active !== false
+              const roleLabel = isUserSuperAdmin ? 'Super Administrador' : isUserAdmin ? 'Administrador' : 'Recrutador'
+              const roleIcon = isUserSuperAdmin ? '🛡️' : isUserAdmin ? '👑' : '💼'
               return `
-              <div class="data-card" style="padding: 1.5rem; display: flex; flex-direction: column; justify-content: space-between; position: relative; margin-bottom: 0;">
+              <div class="data-card" style="padding: 1.5rem; display: flex; flex-direction: column; justify-content: space-between; position: relative; margin-bottom: 0; ${isUserActive ? '' : 'opacity: 0.6;'}">
                 <div>
                   <div style="display: flex; justify-content: space-between; align-items: flex-start; gap: 0.75rem; margin-bottom: 1rem;">
                     <div style="display: flex; align-items: center; gap: 0.875rem;">
@@ -100,9 +128,16 @@ export async function renderAdminUsers(params, appEl) {
                       </div>
                     </div>
 
-                    <span class="badge ${isUserAdmin ? 'badge-accent' : 'badge-status'}" style="font-size: 0.6875rem; font-weight: 700;">
-                      ${isUserAdmin ? '👑 Administrador' : '💼 Recrutador'}
-                    </span>
+                    <div style="display:flex; flex-direction:column; align-items:flex-end; gap:0.35rem;">
+                      <span class="badge ${isUserAdmin ? 'badge-accent' : 'badge-status'}" style="font-size: 0.6875rem; font-weight: 700;">
+                        ${roleIcon} ${roleLabel}
+                      </span>
+                      ${
+                        !isUserActive
+                          ? `<span class="badge" style="font-size: 0.625rem; font-weight: 700; background: rgba(163,36,28,0.12); color: #a3241c;">⏸ Desativado</span>`
+                          : ''
+                      }
+                    </div>
                   </div>
 
                   <div style="font-size: 0.8125rem; color: var(--ael-ink); margin-bottom: 0.75rem; display: flex; flex-direction: column; gap: 0.35rem;">
@@ -124,7 +159,7 @@ export async function renderAdminUsers(params, appEl) {
                 </div>
 
                 ${
-                  isAdmin
+                  isSuperAdmin
                     ? `
                   <div style="display: flex; gap: 0.5rem; justify-content: flex-end; border-top: 1px solid var(--ael-line); padding-top: 0.875rem; margin-top: 0.5rem;">
                     <button class="admin-action-btn btn-edit-user" data-id="${u.user_id}">
@@ -133,6 +168,9 @@ export async function renderAdminUsers(params, appEl) {
                     ${
                       !isSelf
                         ? `
+                      <button class="admin-action-btn btn-toggle-user" data-id="${u.user_id}" data-name="${escHtml(u.full_name)}" data-active="${isUserActive ? '1' : '0'}">
+                        ${isUserActive ? '⏸ Desativar' : '▶️ Reativar'}
+                      </button>
                       <button class="admin-action-btn btn-danger btn-delete-user" data-id="${u.user_id}" data-name="${escHtml(u.full_name)}">
                         🗑 Excluir
                       </button>
@@ -195,7 +233,8 @@ export async function renderAdminUsers(params, appEl) {
               <label class="form-label" for="user-access-level">Papel no Sistema *</label>
               <select id="user-access-level" class="form-control" required style="font-size:0.9375rem;">
                 <option value="200">💼 Recrutador(a) (Triagem, Pipeline, Notas e WhatsApp)</option>
-                <option value="500">👑 Administrador(a) (Gestão Completa + Criação de Acessos)</option>
+                <option value="500">👑 Administrador(a) (Gestão Completa de Vagas e Candidatos)</option>
+                <option value="900">🛡️ Super Administrador(a) (Gestão Completa + Equipe & Acessos)</option>
               </select>
             </div>
 
@@ -254,7 +293,8 @@ export async function renderAdminUsers(params, appEl) {
         usernameInput.disabled = true
         document.getElementById('user-email').value = editUser.email || ''
         document.getElementById('user-title').value = editUser.title || ''
-        document.getElementById('user-access-level').value = editUser.access_level >= 400 ? '500' : '200'
+        document.getElementById('user-access-level').value =
+          editUser.access_level >= 900 ? '900' : editUser.access_level >= 400 ? '500' : '200'
         pwdInput.value = ''
         pwdInput.required = false
         pwdLabel.textContent = 'Nova Senha (Opcional)'
@@ -284,6 +324,28 @@ export async function renderAdminUsers(params, appEl) {
         const id = parseInt(btn.dataset.id, 10)
         const userToEdit = users.find((u) => u.user_id === id)
         if (userToEdit) openModal(userToEdit)
+      })
+    })
+
+    // Ativar / Desativar Usuário
+    appEl.querySelectorAll('.btn-toggle-user').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const id = parseInt(btn.dataset.id, 10)
+        const name = btn.dataset.name
+        const isActive = btn.dataset.active === '1'
+        const action = isActive ? 'desativar' : 'reativar'
+        if (!confirm(`Tem certeza que deseja ${action} o acesso de "${name}"?`)) return
+        try {
+          await adminSetUserStatus(id, !isActive)
+          showToast({
+            title: 'Sucesso',
+            message: isActive ? 'Usuário desativado.' : 'Usuário reativado.',
+            type: 'success',
+          })
+          loadData()
+        } catch (err) {
+          showToast({ title: 'Erro', message: err.message || `Erro ao ${action} usuário.`, type: 'error' })
+        }
       })
     })
 

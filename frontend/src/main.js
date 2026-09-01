@@ -47,6 +47,7 @@ route('/meu-perfil', () => import('./pages/CandidatePortal.js').then((m) => m.re
 route('/recuperar-senha', () => import('./pages/CandidatePortal.js').then((m) => m.renderCandidatePortal))
 route('/reset-password', () => import('./pages/CandidatePortal.js').then((m) => m.renderCandidatePortal))
 route('/esqueci-senha', () => import('./pages/CandidatePortal.js').then((m) => m.renderCandidatePortal))
+route('/privacidade', () => import('./pages/PrivacyPolicy.js').then((m) => m.renderPrivacyPolicy))
 
 // ─── Rotas Administrativas RH (Carregadas exclusivamente sob demanda) ─
 route('/admin/login', () => import('./pages/admin/AdminLogin.js').then((m) => m.renderAdminLogin))

@@ -87,13 +87,23 @@ async function runTests() {
       interest_area: 'Engenharia',
       desired_role: 'Engenheiro Civil',
       password: 'senhaSegura123',
+      consent_lgpd: 'true',
     }
   })
+
+  // Atualizações de um candidato já existente exigem a própria sessão
+  // (proteção contra account takeover) — loga com a senha definida no 1.1.
+  const dedupLoginRes = await request('/api/talent-pool/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: { email: cleanTestEmail, password: 'senhaSegura123' },
+  })
+  const dedupToken = dedupLoginRes.body?.token
 
   // 1.2 Cadastro 2 com minúsculas e sem espaços
   const reg2 = await request('/api/talent-pool/register', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${dedupToken}` },
     body: {
       first_name: 'Carlos',
       last_name: 'Auditoria Atualizado',
@@ -103,13 +113,14 @@ async function runTests() {
       state: 'PA',
       interest_area: 'Engenharia',
       desired_role: 'Engenheiro Civil Sênior',
+      consent_lgpd: 'true',
     }
   })
 
   // 1.3 Cadastro 3 com variação de maiúsculas
   const reg3 = await request('/api/talent-pool/register', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${dedupToken}` },
     body: {
       first_name: 'Carlos',
       last_name: 'Auditoria Atualizado 2',
@@ -119,6 +130,7 @@ async function runTests() {
       state: 'PA',
       interest_area: 'Engenharia',
       desired_role: 'Engenheiro Coordenador',
+      consent_lgpd: 'true',
     }
   })
 
@@ -174,9 +186,11 @@ async function runTests() {
   const [jobs] = await db.query('SELECT joborder_id, title FROM joborder LIMIT 1')
   const testJobId = jobs[0]?.joborder_id || 1
 
+  // Atualização de candidato existente exige a própria sessão (proteção contra
+  // account takeover) — usa o token obtido no TESTE 2 de login.
   await request('/api/talent-pool/register', {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${candidateToken}` },
     body: {
       first_name: 'Carlos',
       last_name: 'Auditoria Atualizado',
@@ -186,6 +200,7 @@ async function runTests() {
       state: 'PA',
       interest_area: 'Engenharia',
       job_id: testJobId,
+      consent_lgpd: 'true',
     }
   })
 

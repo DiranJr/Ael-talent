@@ -7,7 +7,7 @@ import {
   adminGetJobs,
   adminUpdateCandidateStatus,
   getAdminUser,
-  getAttachmentDownloadUrl,
+  openAdminAttachment,
 } from '../../api.js'
 import { bindAdminLayoutEvents, renderAdminLayout } from '../../components/AdminLayout.js'
 import { showToast } from '../../components/Toast.js'
@@ -182,7 +182,6 @@ function renderCandidatesRows(candidates, currentUser) {
   return candidates
     .map((c) => {
       const isMyJob = c.recruiter_id === currentUser?.user_id
-      const downloadUrl = c.attachment_id ? getAttachmentDownloadUrl(c.attachment_id) : null
       return `
       <tr data-id="${c.candidate_id}" data-job-id="${c.joborder_id}">
         <!-- CANDIDATO -->
@@ -256,11 +255,11 @@ function renderCandidatesRows(candidates, currentUser) {
         <td style="text-align: right;">
           <div style="display: inline-flex; gap: 0.5rem; align-items: center;">
             ${
-              downloadUrl
+              c.attachment_id
                 ? `
-              <a href="${downloadUrl}" target="_blank" rel="noopener" class="admin-action-btn" title="Visualizar / Baixar Currículo">
+              <button type="button" class="admin-action-btn js-open-attachment" data-attachment-id="${c.attachment_id}" title="Visualizar / Baixar Currículo">
                 📄 Currículo
-              </a>
+              </button>
             `
                 : '<span style="font-size: 0.75rem; color: var(--ael-muted);">Sem PDF</span>'
             }
@@ -306,6 +305,7 @@ function bindCandidatesEvents(appEl, candidates, currentUser) {
     if (tbody) tbody.innerHTML = renderCandidatesRows(filtered, currentUser)
     if (countEl) countEl.textContent = `(${filtered.length} encontrados)`
     bindStatusSelects(appEl)
+    bindAttachmentButtons(appEl)
   }
 
   document.getElementById('cand-filter-search')?.addEventListener('input', (e) => {
@@ -324,6 +324,19 @@ function bindCandidatesEvents(appEl, candidates, currentUser) {
   })
 
   bindStatusSelects(appEl)
+  bindAttachmentButtons(appEl)
+}
+
+function bindAttachmentButtons(appEl) {
+  appEl.querySelectorAll('.js-open-attachment').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      try {
+        await openAdminAttachment(btn.dataset.attachmentId)
+      } catch (err) {
+        showToast({ title: 'Erro', message: err.message || 'Não foi possível abrir o currículo.', type: 'error' })
+      }
+    })
+  })
 }
 
 function bindStatusSelects(appEl) {

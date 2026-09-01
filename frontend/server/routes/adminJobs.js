@@ -4,6 +4,7 @@
 
 import { getDb } from '../db.js'
 import { sendError, sendSuccess } from '../helpers.js'
+import { logger } from '../logger.js'
 
 /**
  * GET /api/admin/jobs
@@ -159,6 +160,11 @@ export async function adminCreateJobHandler(req, res) {
       ]
     )
 
+    logger.info('AUDIT: vaga criada', {
+      requestId: req.id,
+      extra: { action: 'job.create', joborder_id: result.insertId, title: title.trim(), by_user_id: userId },
+    })
+
     return sendSuccess(
       res,
       {
@@ -253,6 +259,11 @@ export async function adminUpdateJobHandler(req, res) {
       updateParams
     )
 
+    logger.info('AUDIT: vaga editada', {
+      requestId: req.id,
+      extra: { action: 'job.update', joborder_id: id, title: title.trim(), by_user_id: req.adminUser?.user_id },
+    })
+
     return sendSuccess(res, {}, 'Vaga atualizada com sucesso!')
   } catch (err) {
     console.error('[/api/admin/jobs/:id:PUT] Erro:', err.message)
@@ -302,6 +313,16 @@ export async function adminToggleJobStatusHandler(req, res) {
       [newStatus, newPublic, id]
     )
 
+    logger.info('AUDIT: status de vaga alterado', {
+      requestId: req.id,
+      extra: {
+        action: 'job.status_change',
+        joborder_id: id,
+        new_status: newStatus,
+        by_user_id: req.adminUser?.user_id,
+      },
+    })
+
     return sendSuccess(
       res,
       { status: newStatus, public: newPublic },
@@ -346,6 +367,12 @@ export async function adminDeleteJobHandler(req, res) {
     await conn.execute('DELETE FROM joborder WHERE joborder_id = ?', [id])
 
     await conn.commit()
+
+    logger.info('AUDIT: vaga excluída', {
+      requestId: req.id,
+      extra: { action: 'job.delete', joborder_id: id, by_user_id: user.user_id },
+    })
+
     return sendSuccess(res, {}, 'Vaga excluída com sucesso!')
   } catch (err) {
     if (conn) await conn.rollback()

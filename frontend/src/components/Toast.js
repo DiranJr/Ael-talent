@@ -13,6 +13,14 @@ function getContainer() {
   return container
 }
 
+function escHtml(str) {
+  return String(str ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+}
+
 export function showToast({ title, message, type = 'success', duration = 4500 }) {
   const c = getContainer()
   const el = document.createElement('div')
@@ -26,8 +34,8 @@ export function showToast({ title, message, type = 'success', duration = 4500 })
   el.innerHTML = `
     <div class="toast-icon">${icon}</div>
     <div class="toast-body">
-      <strong>${title}</strong>
-      ${message ? `<span>${message}</span>` : ''}
+      <strong>${escHtml(title)}</strong>
+      ${message ? `<span>${escHtml(message)}</span>` : ''}
     </div>
   `
 

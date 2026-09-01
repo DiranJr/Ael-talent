@@ -4,8 +4,10 @@
 
 import fs from 'fs'
 import path from 'path'
+import { signDownloadToken, verifyAdminToken, verifyCandidateToken, verifyDownloadToken } from '../auth/tokens.js'
 import { getDb } from '../db.js'
 import { formatWhatsAppUrl, getCandidateExtraFields, STATUS_MAP, sendError, sendSuccess } from '../helpers.js'
+import { logger } from '../logger.js'
 import { UPLOAD_DIR } from '../upload.js'
 
 /**
@@ -340,8 +342,79 @@ export async function adminUpdateCandidateStatusHandler(req, res) {
 }
 
 /**
+ * POST /api/admin/attachments/:id/download-token
+ * POST /api/attachments/:id/download-token
+ * Emite um token de download de curta duração (3 min, uso único, escopado a
+ * este anexo) para quem já está autenticado (RH via Bearer, ou candidato via
+ * Bearer) e tem permissão sobre o anexo solicitado. O GET de download deixa
+ * de aceitar o token de sessão principal para documentos — apenas este token
+ * temporário (Fase 03 — Tokens temporários para download).
+ */
+export async function mintAttachmentDownloadTokenHandler(req, res) {
+  try {
+    const id = parseInt(req.params.id)
+    if (!id || isNaN(id)) {
+      return sendError(res, 'ID de anexo inválido.', 400)
+    }
+
+    const authHeader = req.headers.authorization
+    const token = authHeader?.startsWith('Bearer ') ? authHeader.slice(7) : null
+    if (!token) {
+      return sendError(res, 'Faça login para solicitar o download.', 401)
+    }
+
+    const admin = verifyAdminToken(token)
+    const candidate = !admin ? verifyCandidateToken(token) : null
+    if (!admin && !candidate) {
+      return sendError(res, 'Sessão inválida ou expirada. Faça login novamente.', 401)
+    }
+
+    const db = await getDb()
+    const [rows] = await db.execute(`SELECT data_item_id FROM attachment WHERE attachment_id = ? LIMIT 1`, [id])
+    if (rows.length === 0) {
+      return sendError(res, 'Anexo não encontrado.', 404)
+    }
+
+    const isOwnerCandidate = candidate && candidate.candidate_id === rows[0].data_item_id
+    if (!admin && !isOwnerCandidate) {
+      return sendError(res, 'Você não tem permissão para baixar este anexo.', 403)
+    }
+
+    const download_token = signDownloadToken({
+      subjectType: admin ? 'admin' : 'candidate',
+      subjectId: admin ? admin.user_id : candidate.candidate_id,
+      attachmentId: id,
+    })
+
+    if (admin) {
+      logger.info('AUDIT: download de anexo/currículo solicitado pelo RH', {
+        requestId: req.id,
+        extra: {
+          action: 'attachment.download_requested',
+          attachment_id: id,
+          candidate_id: rows[0].data_item_id,
+          by_user_id: admin.user_id,
+        },
+      })
+    }
+
+    return sendSuccess(res, { download_token, expires_in: 180 })
+  } catch (err) {
+    console.error('[/attachments/:id/download-token] Erro:', err.message)
+    return sendError(res, 'Erro ao gerar token de download.', 500)
+  }
+}
+
+/**
  * GET /api/admin/attachments/:id/download
- * Baixa ou abre o currículo do candidato diretamente com verificação de Path Traversal
+ * GET /api/attachments/:id/download
+ * Baixa ou abre o anexo do candidato com verificação de Path Traversal.
+ *
+ * Fotos de perfil (resume = 0, imagem) permanecem acessíveis por ID para uso
+ * simples em tags <img>. Currículos e demais documentos (resume = 1, ou
+ * qualquer anexo que não seja imagem) exigem um token de download temporário
+ * (`?dl=`, ver mintAttachmentDownloadTokenHandler) — o token de sessão
+ * principal não é mais aceito aqui, evitando que ele circule em URLs/logs.
  */
 export async function adminDownloadAttachmentHandler(req, res) {
   try {
@@ -353,7 +426,7 @@ export async function adminDownloadAttachmentHandler(req, res) {
     const db = await getDb()
     const [rows] = await db.execute(
       `
-      SELECT original_filename, stored_filename, content_type
+      SELECT original_filename, stored_filename, content_type, resume, data_item_id
       FROM attachment
       WHERE attachment_id = ?
       LIMIT 1
@@ -365,7 +438,19 @@ export async function adminDownloadAttachmentHandler(req, res) {
       return sendError(res, 'Anexo não encontrado.', 404)
     }
 
-    const { original_filename, stored_filename, content_type } = rows[0]
+    const { original_filename, stored_filename, content_type, resume, data_item_id } = rows[0]
+    const isDocument = resume === 1 || !(content_type || '').startsWith('image/')
+
+    if (isDocument) {
+      const dl = req.query?.dl || null
+      const grant = dl ? verifyDownloadToken(dl, id) : null
+      const isOwnerCandidate = grant?.subjectType === 'candidate' && grant.subjectId === data_item_id
+      const isAdminGrant = grant?.subjectType === 'admin'
+
+      if (!isAdminGrant && !isOwnerCandidate) {
+        return sendError(res, 'Link de download expirado ou inválido. Solicite o download novamente.', 401)
+      }
+    }
 
     // Proteção rigorosa contra Path Traversal
     const safeStoredFilename = path.basename(stored_filename)

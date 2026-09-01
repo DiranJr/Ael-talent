@@ -8,6 +8,9 @@
 opencats/docker/persist/
 docker/persist/
 
+# ─── Certificados locais de staging (mkcert — chave privada, mesmo local) ────
+nginx/certs-staging/
+
 # ─── Uploads e currículos (dados pessoais reais) ─────────────────────────────
 opencats/upload/*
 opencats/attachments/*
@@ -48,6 +51,9 @@ dist/
 frontend/dist/
 .next/
 scratch/
+frontend/test-results/
+frontend/playwright-report/
+coverage/
 
 # ─── OpenCATS config gerado pelo wizard ──────────────────────────────────────
 opencats/config.php

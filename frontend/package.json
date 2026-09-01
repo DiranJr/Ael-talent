@@ -23,7 +23,11 @@
     "test:homologation": "node test_homologation_suite.js",
     "test:recruiter": "node test_recruiter_feature.js",
     "test:lifecycle": "node test_complete_lifecycle.js",
-    "test:all": "node test_hardening_suite.js && node test_audit_suite.js && node test_homologation_suite.js && node test_recruiter_feature.js && node test_complete_lifecycle.js"
+    "test:authz": "node test_authorization_matrix.js",
+    "test:candidate-portal": "node test_candidate_portal_suite.js",
+    "test:homologacao-adversarial": "node test_homologacao_adversarial.js",
+    "test:homologacao-volume": "node test_homologacao_volume.js",
+    "test:all": "node test_hardening_suite.js && node test_audit_suite.js && node test_homologation_suite.js && node test_recruiter_feature.js && node test_complete_lifecycle.js && node test_authorization_matrix.js && node test_candidate_portal_suite.js"
   },
 
 

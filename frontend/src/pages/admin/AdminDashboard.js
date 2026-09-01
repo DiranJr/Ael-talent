@@ -2,8 +2,9 @@
  * A&L Talent Admin — Dashboard Principal do RH
  */
 
-import { adminGetStats, getAttachmentDownloadUrl } from '../../api.js'
+import { adminGetStats, openAdminAttachment } from '../../api.js'
 import { bindAdminLayoutEvents, renderAdminLayout } from '../../components/AdminLayout.js'
+import { showToast } from '../../components/Toast.js'
 import { navigate } from '../../router.js'
 
 export async function renderAdminDashboard(params, appEl) {
@@ -130,9 +131,9 @@ export async function renderAdminDashboard(params, appEl) {
                       ${
                         app.attachment_id
                           ? `
-                        <a href="${getAttachmentDownloadUrl(app.attachment_id)}" target="_blank" rel="noopener" class="btn-icon" title="Ver Currículo">
+                        <button type="button" class="btn-icon js-open-attachment" data-attachment-id="${app.attachment_id}" title="Ver Currículo">
                           <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/></svg>
-                        </a>`
+                        </button>`
                           : ''
                       }
                     </div>
@@ -201,6 +202,16 @@ export async function renderAdminDashboard(params, appEl) {
   })
 
   bindAdminLayoutEvents(appEl)
+
+  appEl.querySelectorAll('.js-open-attachment').forEach((btn) => {
+    btn.addEventListener('click', async () => {
+      try {
+        await openAdminAttachment(btn.dataset.attachmentId)
+      } catch (err) {
+        showToast({ title: 'Erro', message: err.message || 'Não foi possível abrir o currículo.', type: 'error' })
+      }
+    })
+  })
 }
 
 function renderDashboardSkeleton() {

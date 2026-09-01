@@ -2,15 +2,18 @@ import {
   candidateForgotPassword,
   candidateGetMe,
   candidateLogin,
+  candidateRequestDeletion,
   candidateResetPassword,
   candidateSetPassword,
   clearCandidateAuth,
   getCandidateToken,
   getFilters,
   getJobs,
+  openCandidateAttachment,
   registerTalentPool,
   setCandidateAuth,
   uploadCandidatePhoto,
+  uploadCandidateResume,
 } from '../api.js'
 
 import { showToast } from '../components/Toast.js'
@@ -831,6 +834,27 @@ function renderPortalDashboard(appEl, cand, departments, jobsList = []) {
                   </div>
                 </div>
 
+                <!-- CURRÍCULO CARD -->
+                <div style="display: flex; align-items: center; gap: 1.5rem; padding: 1.25rem; background: rgba(0, 91, 58, 0.04); border-radius: var(--ael-radius-lg); border: 1px solid var(--ael-line); margin-bottom: 1.75rem;">
+                  <div style="width: 76px; height: 76px; border-radius: var(--ael-radius-md); overflow: hidden; flex-shrink: 0; background: #ffffff; display: flex; align-items: center; justify-content: center; box-shadow: 0 4px 12px rgba(0,0,0,0.06); border: 2.5px solid var(--ael-green-base); font-size: 2rem;">
+                    📄
+                  </div>
+                  <div style="flex: 1; min-width: 0;">
+                    <div style="font-weight: 700; font-size: 0.9375rem; color: var(--ael-ink); margin-bottom: 0.25rem;">Currículo</div>
+                    <div id="edit-resume-current" style="font-size: 0.8125rem; color: var(--ael-muted); margin-bottom: 0.75rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
+                      ${
+                        cand.resume_attachment_id
+                          ? `Arquivo atual: <button type="button" class="js-open-resume" data-attachment-id="${cand.resume_attachment_id}" style="background:none; border:none; padding:0; cursor:pointer; color: var(--ael-green-base); font-weight: 600; text-decoration: underline; font-size: inherit; font-family: inherit;">${escHtml(cand.resume_filename || 'currículo.pdf')}</button>`
+                          : 'Nenhum currículo anexado ainda. Adicione um para aumentar suas chances nas vagas.'
+                      }
+                    </div>
+                    <label for="edit-resume-file" class="btn btn-sm btn-outline" style="cursor: pointer; display: inline-flex; align-items: center; gap: 0.35rem;">
+                      <span>📎 ${cand.resume_attachment_id ? 'Substituir Currículo' : 'Anexar Currículo'}</span>
+                    </label>
+                    <input type="file" id="edit-resume-file" accept=".pdf,.doc,.docx,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document" style="display: none;" />
+                  </div>
+                </div>
+
                 <!-- DADOS BÁSICOS -->
                 <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 1rem;">
                   <div class="form-group">
@@ -1022,6 +1046,18 @@ function renderPortalDashboard(appEl, cand, departments, jobsList = []) {
                   </button>
                 </div>
               </form>
+            </div>
+
+            <!-- PRIVACIDADE E DADOS (LGPD) -->
+            <div class="data-card" style="padding: 2rem; margin-top: 1.5rem; border-color: rgba(163,36,28,0.25);">
+              <div class="data-card-title" style="margin-bottom: 0.5rem;">Privacidade e Meus Dados</div>
+              <p style="font-size: 0.875rem; color: var(--ael-muted); margin-bottom: 1.25rem;">
+                Consulte nossa <a href="#/privacidade" target="_blank" style="color: var(--ael-green-base); font-weight: 600;">Política de Privacidade</a> para saber como tratamos seus dados pessoais.
+                Se preferir, você pode solicitar a exclusão da sua conta e dos seus dados a qualquer momento — sua solicitação será analisada pela nossa equipe de RH.
+              </p>
+              <button type="button" class="btn btn-sm btn-outline" id="request-deletion-btn" style="color: #a3241c; border-color: rgba(163,36,28,0.35);">
+                🗑 Solicitar exclusão da minha conta
+              </button>
             </div>
           `
               : ''
@@ -1296,6 +1332,77 @@ function renderPortalDashboard(appEl, cand, departments, jobsList = []) {
 
     document.getElementById('portal-avatar-input')?.addEventListener('change', onPhotoChange)
     document.getElementById('edit-photo-file')?.addEventListener('change', onPhotoChange)
+
+    // Handler de Upload/Substituição de Currículo
+    const onResumeChange = async (e) => {
+      const file = e.target.files?.[0]
+      if (!file) return
+
+      const allowedExt = /\.(pdf|doc|docx)$/i
+      if (!allowedExt.test(file.name)) {
+        showToast({
+          title: 'Formato Inválido',
+          message: 'Por favor, selecione um arquivo em formato PDF, DOC ou DOCX.',
+          type: 'error',
+        })
+        return
+      }
+
+      if (file.size > 5 * 1024 * 1024) {
+        showToast({
+          title: 'Arquivo Muito Grande',
+          message: 'O currículo deve ter no máximo 5MB.',
+          type: 'error',
+        })
+        return
+      }
+
+      try {
+        showToast({ title: 'Enviando Currículo...', message: 'Fazendo upload do seu currículo.', type: 'info' })
+        await uploadCandidateResume(file)
+        showToast({
+          title: 'Currículo Atualizado!',
+          message: 'Seu currículo foi salvo com sucesso no Banco de Talentos!',
+          type: 'success',
+        })
+        const ref = await candidateGetMe()
+        if (ref?.success && ref.candidate) cand = ref.candidate
+        renderView()
+      } catch (err) {
+        showToast({ title: 'Erro no Upload', message: err.message, type: 'error' })
+      }
+    }
+
+    document.getElementById('edit-resume-file')?.addEventListener('change', onResumeChange)
+
+    document.getElementById('request-deletion-btn')?.addEventListener('click', async () => {
+      if (
+        !confirm(
+          'Tem certeza que deseja solicitar a exclusão da sua conta e dos seus dados pessoais? Sua solicitação será analisada pela equipe de RH.'
+        )
+      )
+        return
+      try {
+        const res = await candidateRequestDeletion()
+        showToast({ title: 'Solicitação Registrada', message: res.message, type: 'success' })
+      } catch (err) {
+        showToast({
+          title: 'Erro',
+          message: err.message || 'Não foi possível registrar sua solicitação.',
+          type: 'error',
+        })
+      }
+    })
+
+    document.querySelectorAll('.js-open-resume').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        try {
+          await openCandidateAttachment(btn.dataset.attachmentId)
+        } catch (err) {
+          showToast({ title: 'Erro', message: err.message || 'Não foi possível abrir o currículo.', type: 'error' })
+        }
+      })
+    })
   }
 
   renderView()

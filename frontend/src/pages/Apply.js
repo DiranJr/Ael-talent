@@ -191,19 +191,30 @@ export async function renderApply({ id }, appEl) {
               <div class="form-hint">Máximo 1000 caracteres.</div>
             </div>
 
-            <!-- Privacidade -->
+            <!-- Consentimento LGPD -->
             <div style="
               background:var(--ael-surface);
               border-radius:var(--ael-radius-md);
               padding:1rem;
               margin-bottom:1.5rem;
-              font-size:0.8125rem;
-              color:var(--ael-muted);
-              line-height:1.6;
               border:1px solid var(--ael-line);
+              display:flex;
+              gap:0.75rem;
+              align-items:flex-start;
             ">
-              <strong style="color:var(--ael-ink);">🔒 Privacidade</strong> — Seus dados e currículo serão utilizados exclusivamente
-              para fins de recrutamento pela A&L Engenharia. Não compartilhamos suas informações com terceiros.
+              <input
+                type="checkbox"
+                id="apply-consent"
+                name="consent_lgpd"
+                value="true"
+                required
+                style="width:20px;height:20px;accent-color:var(--ael-green-base);margin-top:2px;flex-shrink:0;cursor:pointer;"
+              />
+              <label for="apply-consent" style="font-size:0.8125rem;color:var(--ael-muted);line-height:1.6;cursor:pointer;">
+                <strong style="color:var(--ael-ink);">🔒 Privacidade</strong> — Li e concordo com a
+                <a href="#/privacidade" target="_blank" style="color:var(--ael-green-base);font-weight:600;">Política de Privacidade</a>
+                e autorizo o tratamento dos meus dados pessoais e currículo exclusivamente para fins de recrutamento pela A&amp;L Engenharia. Não compartilhamos suas informações com terceiros.
+              </label>
             </div>
 
             <!-- Actions -->
@@ -348,6 +359,15 @@ export async function renderApply({ id }, appEl) {
       showToast({
         title: 'Campos obrigatórios',
         message: 'Preencha nome, e-mail, telefone e currículo.',
+        type: 'error',
+      })
+      return
+    }
+
+    if (!document.getElementById('apply-consent')?.checked) {
+      showToast({
+        title: 'Consentimento obrigatório',
+        message: 'É necessário concordar com o tratamento dos seus dados pessoais (LGPD) para enviar a candidatura.',
         type: 'error',
       })
       return

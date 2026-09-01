@@ -15,10 +15,12 @@
 
 import http from 'http'
 import { getDb } from './server/db.js'
-import { signAdminToken } from './server/auth/tokens.js'
 
 const API_PORT = 3001
-const ADMIN_TOKEN = signAdminToken({ user_id: 1, user_name: 'admin', access_level: 500 })
+// Obtido via login real em runFullLifecycle — um token forjado localmente fica
+// desatualizado em relação ao access_level/credentials_changed_at reais e é
+// corretamente revogado pelo adminAuth (ver Fase 07 — Revogação de Sessão).
+let ADMIN_TOKEN = null
 
 function apiRequest({ method = 'GET', path: reqPath, body = null, headers = {} }) {
   return new Promise((resolve, reject) => {
@@ -87,6 +89,16 @@ async function runFullLifecycle() {
   let testJobId = null
   let resetCode = null
 
+  const loginRes0 = await apiRequest({
+    method: 'POST',
+    path: '/api/admin/login',
+    body: { username: 'admin', password: 'admin' },
+  })
+  ADMIN_TOKEN = loginRes0.data?.token
+  if (!ADMIN_TOKEN) {
+    throw new Error(`Não foi possível autenticar o admin de testes: ${JSON.stringify(loginRes0.data)}`)
+  }
+
   // ─── PASSO 1: Cadastro no Banco de Talentos ──────────────────────────────
   console.log('📋 [PASSO 1] Cadastrando novo candidato no Banco de Talentos...')
   const regPayload = {
@@ -119,6 +131,7 @@ async function runFullLifecycle() {
     experience_summary: 'Gestão de obras pesadas, terraplenagem e montagem industrial.',
     skills: 'AutoCAD, MS Project, Gestão de Equipes, Lean Construction',
     password: initialPassword,
+    consent_lgpd: 'true',
   }
 
   const regRes = await apiRequest({
@@ -193,7 +206,7 @@ async function runFullLifecycle() {
       city: 'Parauapebas',
       state: 'PA',
       message: 'Tenho grande interesse em atuar nesta posição de liderança em campo.',
-
+      consent_lgpd: 'true',
     },
   })
 

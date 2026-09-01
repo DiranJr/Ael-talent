@@ -1,0 +1,31 @@
+# Arquivos e pastas ignoradas pelo Claude Code
+
+# Dependências
+node_modules/
+frontend/node_modules/
+
+# Builds e artefatos
+dist/
+frontend/dist/
+frontend/test-results/
+.playwright-mcp/
+
+# Backups e dumps de banco
+backups/
+scratch/
+*.sql.gz
+*.tar.gz
+
+# Variáveis de ambiente com segredos
+.env
+.env.*
+!.env.example
+!.env.production.example
+frontend/.env
+frontend/.env.*
+!frontend/.env.example
+
+# Uploads e anexos do OpenCATS
+opencats/upload/
+opencats/attachments/
+frontend/uploads/

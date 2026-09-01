@@ -887,7 +887,7 @@ export async function renderTalentPoolRegister(params, appEl) {
               />
               <span style="font-size: 0.8125rem; color: var(--ael-text); line-height: 1.5;">
                 <strong style="color: var(--ael-ink);">Termo de Consentimento para Banco de Talentos e Processos Seletivos:</strong><br>
-                Autorizo expressamente a <strong>A&L Engenharia</strong> a armazenar e utilizar meus dados pessoais e profissionais fornecidos neste cadastro para fins exclusivos de processos seletivos, triagem de vagas e contato de oportunidades futuras, em estrita conformidade com a LGPD (Lei Geral de Proteção de Dados - Lei nº 13.709/2018).
+                Autorizo expressamente a <strong>A&L Engenharia</strong> a armazenar e utilizar meus dados pessoais e profissionais fornecidos neste cadastro para fins exclusivos de processos seletivos, triagem de vagas e contato de oportunidades futuras, em estrita conformidade com a LGPD (Lei Geral de Proteção de Dados - Lei nº 13.709/2018). Consulte a <a href="#/privacidade" target="_blank" style="color: var(--ael-green-base); font-weight: 600;">Política de Privacidade</a> completa.
               </span>
             </label>
           </div>
@@ -1323,7 +1323,6 @@ export async function renderTalentPoolRegister(params, appEl) {
       if (formData.password && !loggedInCandidate) {
         payload.append('password', formData.password)
       }
-
 
       if (formData.photo) {
         payload.append('photo', formData.photo)
