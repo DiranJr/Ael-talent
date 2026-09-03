@@ -25,8 +25,8 @@ export async function renderHome(params, appEl) {
           </div>
 
           <h1 id="hero-title" class="hero-title">
-            Construa sua história<br>
-            com a <em>A&amp;L.</em>
+            Trabalhe conosco<br>
+            na <em>A&amp;L.</em>
           </h1>
 
           <p class="hero-lead">
