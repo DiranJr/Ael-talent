@@ -82,8 +82,9 @@ export function renderAdminLayout(
               ${logoutIcon()}
             </button>
           </div>
-        <div class="admin-sidebar-backdrop" id="admin-sidebar-backdrop"></div>
+        </div>
       </aside>
+      <div class="admin-sidebar-backdrop" id="admin-sidebar-backdrop"></div>
 
       <!-- MAIN -->
       <div class="admin-main">

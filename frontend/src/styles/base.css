@@ -23,12 +23,19 @@ body {
   background: var(--ael-white);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+  min-height: 100vh;
+  min-height: 100dvh;
 }
 
 img,
 video {
   max-width: 100%;
+  height: auto;
   display: block;
+}
+
+svg {
+  max-width: 100%;
 }
 
 a {
@@ -281,8 +288,18 @@ p {
   }
 }
 
-/* ─── Responsividade ─────────────────────────────────────── */
+/* ─── Responsividade Base ────────────────────────────────── */
 @media (max-width: 768px) {
+  html,
+  body {
+    max-width: 100%;
+    overflow-x: hidden;
+  }
+
+  body {
+    padding-bottom: env(safe-area-inset-bottom, 0);
+  }
+
   .container,
   .container-sm {
     padding-inline: var(--ael-space-lg);
@@ -292,7 +309,106 @@ p {
     padding-block: var(--ael-space-4xl);
   }
 
+  .section-sm {
+    padding-block: var(--ael-space-3xl);
+  }
+
   .section-header-grid {
     grid-template-columns: 1fr;
+    gap: var(--ael-space-md);
+  }
+
+  .section-header {
+    margin-bottom: var(--ael-space-xl);
+  }
+
+  h1 {
+    font-size: clamp(2rem, 6vw, 2.75rem);
+  }
+
+  h2 {
+    font-size: clamp(1.5rem, 4.5vw, 2.25rem);
+  }
+}
+
+@media (max-width: 600px) {
+  .container,
+  .container-sm {
+    padding-inline: 16px;
+  }
+
+  .section {
+    padding-block: var(--ael-space-3xl);
+  }
+
+  .section-sm {
+    padding-block: var(--ael-space-2xl);
+  }
+
+  h1 {
+    font-size: clamp(1.75rem, 7vw, 2.25rem);
+  }
+
+  h2 {
+    font-size: clamp(1.35rem, 5.5vw, 1.85rem);
+  }
+
+  h3 {
+    font-size: clamp(1.0625rem, 4vw, 1.3rem);
+  }
+
+  p,
+  .lead {
+    font-size: 0.9375rem;
+    line-height: 1.6;
+  }
+}
+
+@media (max-width: 480px) {
+  .section {
+    padding-block: 2.5rem;
+  }
+
+  .section-sm {
+    padding-block: 2rem;
+  }
+
+  .lead {
+    font-size: 0.875rem;
+  }
+
+  .eyebrow {
+    font-size: 0.625rem;
+    letter-spacing: 0.1em;
+    margin-bottom: 0.5rem;
+  }
+}
+
+@media (max-width: 390px) {
+  h1 {
+    font-size: clamp(1.55rem, 6.8vw, 1.85rem);
+  }
+
+  h2 {
+    font-size: clamp(1.25rem, 5vw, 1.6rem);
+  }
+}
+
+@media (max-width: 360px) {
+  .container,
+  .container-sm {
+    padding-inline: 12px;
+  }
+
+  h1 {
+    font-size: 1.5rem;
+  }
+
+  h2 {
+    font-size: 1.25rem;
+  }
+
+  h3 {
+    font-size: 1rem;
   }
 }
