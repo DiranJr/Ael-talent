@@ -10,6 +10,7 @@ import {
   openAdminAttachment,
 } from '../../api.js'
 import { bindAdminLayoutEvents, renderAdminLayout } from '../../components/AdminLayout.js'
+import { bindCandidateDetailModalEvents, renderCandidateDetailModal } from '../../components/CandidateDetailModal.js'
 import { showToast } from '../../components/Toast.js'
 import { navigate } from '../../router.js'
 
@@ -102,11 +103,11 @@ export async function renderAdminCandidates(params, appEl) {
           <thead>
             <tr>
               <th>Candidato</th>
-              <th>Contato & WhatsApp</th>
+              <th>Contato</th>
               <th>Vaga & Recrutador(a)</th>
               <th>Data de Envio</th>
               <th>Etapa do Processo</th>
-              <th style="text-align: right;">Currículo & Ações</th>
+              <th style="text-align: right; min-width: 125px;">Ações</th>
             </tr>
           </thead>
           <tbody id="admin-candidates-tbody">
@@ -115,6 +116,8 @@ export async function renderAdminCandidates(params, appEl) {
         </table>
       </div>
     </div>
+
+    ${renderCandidateDetailModal()}
   `
 
   appEl.innerHTML = renderAdminLayout(content, {
@@ -123,6 +126,7 @@ export async function renderAdminCandidates(params, appEl) {
   })
 
   bindAdminLayoutEvents(appEl)
+  bindCandidateDetailModalEvents(appEl)
   bindCandidatesEvents(appEl, candidates, currentUser)
 }
 
@@ -209,17 +213,8 @@ function renderCandidatesRows(candidates, currentUser) {
         <!-- CONTATO -->
         <td>
           <div style="font-size: 0.8125rem; color: var(--ael-ink);">${escHtml(c.email || '—')}</div>
-          <div style="display: flex; align-items: center; gap: 0.5rem; margin-top: 2px;">
-            <span style="font-size: 0.75rem; color: var(--ael-muted);">${escHtml(c.phone || '—')}</span>
-            ${
-              c.whatsapp_link
-                ? `
-              <a href="${c.whatsapp_link}" target="_blank" rel="noreferrer" class="btn btn-sm btn-ghost" style="padding: 1px 6px; font-size: 0.6875rem; color: #25D366; font-weight: 700;" title="Abrir conversa no WhatsApp">
-                💬 WhatsApp
-              </a>
-            `
-                : ''
-            }
+          <div style="font-size: 0.75rem; color: var(--ael-muted); margin-top: 2px;">
+            ${escHtml(c.phone || '—')}
           </div>
         </td>
 
@@ -240,7 +235,7 @@ function renderCandidatesRows(candidates, currentUser) {
 
         <!-- ETAPA DO PROCESSO COM SELECT RÁPIDO -->
         <td>
-          <select class="form-control status-select" data-candidate-id="${c.candidate_id}" data-job-id="${c.joborder_id}" data-current-status="${c.status_code}" style="padding: 0.35rem 0.65rem; font-size: 0.8125rem; font-weight: 600; min-width: 150px;">
+          <select class="form-control status-select" data-candidate-id="${c.candidate_id}" data-job-id="${c.joborder_id}" data-current-status="${c.status_code}" style="padding: 0.35rem 0.5rem; font-size: 0.8125rem; font-weight: 600; min-width: 130px; max-width: 160px;">
             <option value="100" ${c.status_code == 100 ? 'selected' : ''}>Novo / Recebido</option>
             <option value="200" ${c.status_code == 200 ? 'selected' : ''}>Contactado</option>
             <option value="300" ${c.status_code == 300 ? 'selected' : ''}>Em Triagem</option>
@@ -252,17 +247,27 @@ function renderCandidatesRows(candidates, currentUser) {
         </td>
 
         <!-- AÇÕES -->
-        <td style="text-align: right;">
-          <div style="display: inline-flex; gap: 0.5rem; align-items: center;">
+        <td style="text-align: right; white-space: nowrap;">
+          <div class="table-actions" style="justify-content: flex-end; flex-wrap: nowrap; gap: 0.375rem;">
+            ${
+              c.whatsapp_link
+                ? `
+              <a href="${c.whatsapp_link}" target="_blank" class="btn-icon whatsapp" title="Conversar no WhatsApp (${escAttr(c.phone || '')})">
+                <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg>
+              </a>`
+                : ''
+            }
             ${
               c.attachment_id
                 ? `
-              <button type="button" class="admin-action-btn js-open-attachment" data-attachment-id="${c.attachment_id}" title="Visualizar / Baixar Currículo">
-                📄 Currículo
-              </button>
-            `
-                : '<span style="font-size: 0.75rem; color: var(--ael-muted);">Sem PDF</span>'
+              <button type="button" class="btn-icon js-open-attachment" data-attachment-id="${c.attachment_id}" title="Visualizar / Baixar Currículo">
+                <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/></svg>
+              </button>`
+                : ''
             }
+            <button type="button" class="btn-icon view-detail-btn" data-id="${c.candidate_id}" title="Ver Perfil Completo">
+              <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+            </button>
           </div>
         </td>
       </tr>

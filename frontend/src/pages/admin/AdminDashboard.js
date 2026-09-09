@@ -4,6 +4,7 @@
 
 import { adminGetStats, openAdminAttachment } from '../../api.js'
 import { bindAdminLayoutEvents, renderAdminLayout } from '../../components/AdminLayout.js'
+import { bindCandidateDetailModalEvents, renderCandidateDetailModal } from '../../components/CandidateDetailModal.js'
 import { showToast } from '../../components/Toast.js'
 import { navigate } from '../../router.js'
 
@@ -136,6 +137,14 @@ export async function renderAdminDashboard(params, appEl) {
                         </button>`
                           : ''
                       }
+                      ${
+                        app.candidate_id
+                          ? `
+                        <button type="button" class="btn-icon view-detail-btn" data-id="${app.candidate_id}" title="Ver Perfil Completo">
+                          <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
+                        </button>`
+                          : ''
+                      }
                     </div>
                   </td>
                 </tr>
@@ -193,6 +202,8 @@ export async function renderAdminDashboard(params, appEl) {
       </div>
 
     </div>
+
+    ${renderCandidateDetailModal()}
   `
 
   appEl.innerHTML = renderAdminLayout(content, {
@@ -202,6 +213,7 @@ export async function renderAdminDashboard(params, appEl) {
   })
 
   bindAdminLayoutEvents(appEl)
+  bindCandidateDetailModalEvents(appEl)
 
   appEl.querySelectorAll('.js-open-attachment').forEach((btn) => {
     btn.addEventListener('click', async () => {
