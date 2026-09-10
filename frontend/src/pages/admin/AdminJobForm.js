@@ -11,6 +11,7 @@ import {
   getJob,
 } from '../../api.js'
 import { bindAdminLayoutEvents, renderAdminLayout } from '../../components/AdminLayout.js'
+import { openShareJobModal } from '../../components/ShareJobModal.js'
 import { showToast } from '../../components/Toast.js'
 import { navigate } from '../../router.js'
 
@@ -64,9 +65,21 @@ export async function renderAdminJobForm({ id }, appEl) {
       </div>
 
       <div class="data-card">
-        <div class="data-card-header">
-          <div class="data-card-title">${isEditing ? `Editar Vaga #${id}` : 'Cadastrar Nova Oportunidade'}</div>
-          <span style="font-size: 0.8125rem; color: var(--ael-muted);">Preencha os dados da oportunidade</span>
+        <div class="data-card-header" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.75rem;">
+          <div>
+            <div class="data-card-title">${isEditing ? `Editar Vaga #${id}` : 'Cadastrar Nova Oportunidade'}</div>
+            <span style="font-size: 0.8125rem; color: var(--ael-muted);">Preencha os dados da oportunidade</span>
+          </div>
+          ${
+            isEditing
+              ? `
+            <button type="button" class="btn btn-outline btn-sm" id="form-share-job-btn" style="display: inline-flex; align-items: center; gap: 0.35rem;">
+              <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
+              <span>Compartilhar Vaga</span>
+            </button>
+          `
+              : ''
+          }
         </div>
 
         <form id="admin-job-form" style="padding: 2rem;">
@@ -284,6 +297,19 @@ function bindFormEvents(isEditing, id) {
       showToast({ title: 'Erro', message: err.message, type: 'error' })
     }
   })
+
+  // Compartilhar Vaga
+  if (isEditing && job) {
+    document.getElementById('form-share-job-btn')?.addEventListener('click', () => {
+      openShareJobModal({
+        ...job,
+        joborder_id: id,
+        department_name:
+          departments.find((d) => String(d.company_department_id) === String(job.company_department_id))?.name ||
+          'Geral',
+      })
+    })
+  }
 
   // Submit
   form?.addEventListener('submit', async (e) => {

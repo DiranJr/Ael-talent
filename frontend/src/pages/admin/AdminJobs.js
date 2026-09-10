@@ -4,6 +4,7 @@
 
 import { adminDeleteJob, adminGetJobs, adminToggleJobStatus, getAdminUser } from '../../api.js'
 import { bindAdminLayoutEvents, renderAdminLayout } from '../../components/AdminLayout.js'
+import { openShareJobModal } from '../../components/ShareJobModal.js'
 import { showToast } from '../../components/Toast.js'
 import { navigate } from '../../router.js'
 
@@ -66,7 +67,7 @@ export async function renderAdminJobs(params, appEl) {
               <th style="min-width: 120px;">Local</th>
               <th style="min-width: 75px; text-align: center;">Inscritos</th>
               <th style="min-width: 105px; text-align: center;">Status</th>
-              <th style="min-width: 230px; text-align: right;">Ações</th>
+              <th style="min-width: 320px; text-align: right;">Ações</th>
             </tr>
           </thead>
           <tbody id="admin-jobs-tbody">
@@ -185,6 +186,12 @@ function renderJobsRows(jobs, currentUser) {
               👥 Candidatos
             </a>
 
+            <!-- Botão Compartilhar -->
+            <button type="button" class="admin-action-btn btn-share job-share-btn" data-id="${job.joborder_id}" title="Compartilhar vaga e gerar links de candidatura">
+              <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
+              <span>Compartilhar</span>
+            </button>
+
             <!-- Ações de Ciclo de Vida -->
             ${
               isClosed
@@ -268,7 +275,7 @@ function bindJobsEvents(appEl, jobsData, currentUser) {
 
     const tbody = document.getElementById('admin-jobs-tbody')
     if (tbody) tbody.innerHTML = renderJobsRows(filtered, currentUser)
-    bindRowActions(appEl)
+    bindRowActions(appEl, jobsData)
   }
 
   // Filtros de Status
@@ -314,10 +321,21 @@ function bindJobsEvents(appEl, jobsData, currentUser) {
     filterAndRender()
   })
 
-  bindRowActions(appEl)
+  bindRowActions(appEl, jobsData)
 }
 
-function bindRowActions(appEl) {
+function bindRowActions(appEl, jobsData = []) {
+  // Ação de Compartilhar Vaga (Modal com Links, Redes Sociais e QR Code)
+  appEl.querySelectorAll('.job-share-btn').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      const id = btn.dataset.id
+      const job = jobsData.find((j) => String(j.joborder_id) === String(id))
+      if (job) {
+        openShareJobModal(job)
+      }
+    })
+  })
+
   // Ações de Toggle Status (Publicar / Pausar / Encerrar / Reabrir)
   appEl.querySelectorAll('.job-action-btn').forEach((btn) => {
     btn.addEventListener('click', async () => {
