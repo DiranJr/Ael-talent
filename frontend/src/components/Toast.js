@@ -35,7 +35,7 @@ export function showToast({ title, message, type = 'success', duration = 4500 })
     <div class="toast-icon">${icon}</div>
     <div class="toast-body">
       <strong>${escHtml(title)}</strong>
-      ${message ? `<span>${escHtml(message)}</span>` : ''}
+      ${message ? `<span style="white-space: pre-line; display: block; line-height: 1.45;">${escHtml(message)}</span>` : ''}
     </div>
   `
 

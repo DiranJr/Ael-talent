@@ -89,19 +89,154 @@ export async function getFilters() {
   return apiFetch('/filters')
 }
 
-/** Submete candidatura com arquivo */
-export async function submitApplication(formData) {
-  const res = await fetch(`${API_BASE}/apply`, {
-    method: 'POST',
-    body: formData, // FormData — não setar Content-Type
+/**
+ * Utilitário seguro para gerar Request ID único (UUID v4)
+ */
+export function generateRequestId() {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return crypto.randomUUID()
+  }
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, (c) => {
+    const r = (Math.random() * 16) | 0
+    const v = c === 'x' ? r : (r & 0x3) | 0x8
+    return v.toString(16)
   })
+}
 
-  if (!res.ok) {
-    const err = await res.json().catch(() => ({ message: `Erro ${res.status}` }))
-    throw new Error(err.message || 'Erro ao enviar candidatura.')
+/**
+ * Envia FormData com resiliência para redes móveis instáveis:
+ * - Request ID único por tentativa no header 'x-request-id'
+ * - AbortController com timeout controlado (padrão 75s)
+ * - Diferenciação precisa de erros de rede (offline, oscilação, timeout)
+ * - Mensagens específicas para HTTP 413, 429, 500+ e validação 400/422
+ * - Sem retry automático
+ * - Log seguro no console em modo desenvolvimento (apenas requestId, sem dados sensíveis)
+ */
+export async function submitFormDataWithResilience(endpoint, formData, options = {}) {
+  const {
+    timeoutMs = 75000,
+    extraHeaders = {},
+  } = options
+
+  const requestId = generateRequestId()
+
+  // Registrar tentativa no console apenas em modo desenvolvimento e de forma estritamente segura
+  const isDev = Boolean(
+    (typeof import.meta !== 'undefined' && import.meta.env?.DEV) ||
+    (typeof window !== 'undefined' && ['localhost', '127.0.0.1'].includes(window.location.hostname))
+  )
+  if (isDev) {
+    console.debug('registration_request_id', requestId)
   }
 
-  return res.json()
+  const headers = {
+    'x-request-id': requestId,
+    ...extraHeaders,
+  }
+  // ATENÇÃO: Nunca definir Content-Type para FormData (o navegador calcula os limites multipart)
+
+  const controller = new AbortController()
+  let isTimedOut = false
+
+  const timer = setTimeout(() => {
+    isTimedOut = true
+    controller.abort()
+  }, timeoutMs)
+
+  try {
+    const url = endpoint.startsWith('http') ? endpoint : `${API_BASE}${endpoint.startsWith('/') ? '' : '/'}${endpoint}`
+
+    const res = await fetch(url, {
+      method: 'POST',
+      headers,
+      body: formData,
+      signal: controller.signal,
+    })
+
+    if (!res.ok) {
+      if (res.status === 413) {
+        throw new Error(
+          'O arquivo enviado é muito grande.\n\nReduza o tamanho do currículo ou da foto e tente novamente.'
+        )
+      }
+
+      if (res.status === 429) {
+        throw new Error(
+          'Muitas tentativas em pouco tempo.\n\nAguarde alguns instantes e tente novamente.'
+        )
+      }
+
+      if (res.status >= 500) {
+        throw new Error(
+          'Não foi possível concluir sua inscrição agora.\n\nSeus dados continuam preenchidos.\nTente novamente em alguns instantes.'
+        )
+      }
+
+      // HTTP 400, 422: Erros de validação
+      const errorData = await res.json().catch(() => ({}))
+      const apiMessage = errorData.error || errorData.message || (Array.isArray(errorData.errors) ? errorData.errors.join(', ') : '')
+      if (apiMessage) {
+        throw new Error(apiMessage)
+      }
+
+      throw new Error(`Erro ${res.status} ao processar envio.`)
+    }
+
+    return await res.json()
+  } catch (err) {
+    // 1. Timeout controlado (AbortController)
+    if (isTimedOut || err.name === 'AbortError') {
+      throw new Error(
+        'O envio demorou mais que o esperado.\n\nSua conexão pode estar instável.\nSeus dados continuam preenchidos.\nTente novamente.'
+      )
+    }
+
+    // 2. Erros já tratados com mensagem customizada acima
+    if (
+      err.message &&
+      (err.message.includes('O arquivo enviado é muito grande') ||
+        err.message.includes('Muitas tentativas em pouco tempo') ||
+        err.message.includes('Não foi possível concluir sua inscrição') ||
+        err.message.includes('O envio demorou mais que o esperado'))
+    ) {
+      throw err
+    }
+
+    // 3. Verificação de conexão do navegador
+    const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false
+    if (isOffline) {
+      throw new Error(
+        'Você está sem conexão com a internet.\n\nSeus dados continuam preenchidos.\nVerifique sua internet e tente novamente.'
+      )
+    }
+
+    // 4. Se navigator.onLine === true ou indefinido, mas fetch falhou (conexão caiu/oscilou)
+    if (
+      err.name === 'TypeError' ||
+      (err.message &&
+        (err.message.includes('fetch') ||
+          err.message.includes('network') ||
+          err.message.includes('NetworkError') ||
+          err.message.includes('Failed to fetch') ||
+          err.message.includes('Load failed')))
+    ) {
+      throw new Error(
+        'Sua conexão oscilou durante o envio.\n\nSeus dados continuam preenchidos.\nVerifique sua internet e tente novamente.'
+      )
+    }
+
+    // Qualquer outro erro com mensagem real
+    throw err
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/** Submete candidatura com arquivo */
+export async function submitApplication(formData) {
+  return submitFormDataWithResilience('/apply', formData, {
+    timeoutMs: 75000,
+  })
 }
 
 // ─── Rotas Administrativas (RH) ─────────────────────────────────
@@ -266,30 +401,16 @@ export async function adminSetUserStatus(id, isActive) {
 
 /** Cadastro público no Banco de Talentos (com upload opcional) */
 export async function registerTalentPool(formData) {
-  try {
-    const headers = {}
-    const candToken = getCandidateToken()
-    if (candToken) {
-      headers['Authorization'] = `Bearer ${candToken}`
-    }
-
-    const res = await fetch(`${API_BASE}/talent-pool/register`, {
-      method: 'POST',
-      headers,
-      body: formData,
-    })
-
-    const data = await res.json()
-    if (!res.ok) {
-      throw new Error(data.error || data.message || `Erro ${res.status}`)
-    }
-    return data
-  } catch (err) {
-    if (err.name === 'TypeError' && err.message.includes('fetch')) {
-      throw new Error('Não foi possível conectar ao servidor. Verifique sua conexão.')
-    }
-    throw err
+  const extraHeaders = {}
+  const candToken = getCandidateToken()
+  if (candToken) {
+    extraHeaders['Authorization'] = `Bearer ${candToken}`
   }
+
+  return submitFormDataWithResilience('/talent-pool/register', formData, {
+    extraHeaders,
+    timeoutMs: 75000,
+  })
 }
 
 /** Listagem de candidatos do Banco de Talentos com filtros estruturados */

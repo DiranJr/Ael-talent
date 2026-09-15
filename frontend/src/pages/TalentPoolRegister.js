@@ -1290,49 +1290,71 @@ export async function renderTalentPoolRegister(params, appEl) {
       })
     })
 
-    // Submit final
+    // Submit final com proteção contra clique duplo e resiliência
+    let isSubmitting = false
     document.getElementById('talent-pool-form')?.addEventListener('submit', async (e) => {
       e.preventDefault()
-      if (!(await validateStep(6))) return
+      if (isSubmitting) return
+      isSubmitting = true
 
       const submitBtn = document.getElementById('submit-talent-btn')
-      submitBtn.disabled = true
-      submitBtn.querySelector('span').textContent = 'Processando Inscrição...'
+      const origBtnContent = submitBtn?.innerHTML || ''
+      const defaultText = targetJob
+        ? 'Confirmar Candidatura & Salvar Perfil'
+        : 'Concluir Cadastro no Banco de Talentos'
 
-      const payload = new FormData()
-      payload.append('first_name', formData.first_name)
-      payload.append('last_name', formData.last_name)
-      payload.append('email', formData.email)
-      payload.append('phone', formData.phone)
-      payload.append('city', formData.city)
-      payload.append('state', formData.state)
-      payload.append('address', formData.address)
-      payload.append('interest_area', formData.interest_area)
-      payload.append('desired_role', formData.desired_role)
-      payload.append('travel_availability', formData.travel_availability)
-      payload.append('driver_license', formData.driver_license)
-      payload.append('desired_pay', formData.desired_pay)
-      payload.append('can_relocate', formData.can_relocate)
-      payload.append('educations', JSON.stringify(formData.educations))
-      payload.append('experiences', JSON.stringify(formData.experiences))
-      payload.append('notes', formData.notes)
-      payload.append('key_skills', (formData.key_skills || []).join(', '))
-      payload.append('consent_lgpd', 'true')
-      payload.append('job_id', jobId || targetJob?.joborder_id || '')
-
-      if (formData.password && !loggedInCandidate) {
-        payload.append('password', formData.password)
-      }
-
-      if (formData.photo) {
-        payload.append('photo', formData.photo)
-      }
-
-      if (formData.resume) {
-        payload.append('resume', formData.resume)
+      if (submitBtn) {
+        submitBtn.disabled = true
+        submitBtn.innerHTML = `
+          <span class="btn-spinner" style="display:inline-block;width:16px;height:16px;border:2.5px solid rgba(255,255,255,0.3);border-top-color:#ffffff;border-radius:50%;animation:spin 0.8s linear infinite;vertical-align:middle;margin-right:8px;"></span>
+          <span>Enviando inscrição...</span>
+        `
       }
 
       try {
+        const isValid = await validateStep(6)
+        if (!isValid) {
+          isSubmitting = false
+          if (submitBtn) {
+            submitBtn.disabled = false
+            submitBtn.innerHTML = origBtnContent || `<span>${defaultText}</span>`
+          }
+          return
+        }
+
+        const payload = new FormData()
+        payload.append('first_name', formData.first_name)
+        payload.append('last_name', formData.last_name)
+        payload.append('email', formData.email)
+        payload.append('phone', formData.phone)
+        payload.append('city', formData.city)
+        payload.append('state', formData.state)
+        payload.append('address', formData.address || '')
+        payload.append('interest_area', formData.interest_area)
+        payload.append('desired_role', formData.desired_role)
+        payload.append('travel_availability', formData.travel_availability)
+        payload.append('driver_license', formData.driver_license)
+        payload.append('desired_pay', formData.desired_pay)
+        payload.append('can_relocate', formData.can_relocate)
+        payload.append('educations', JSON.stringify(formData.educations))
+        payload.append('experiences', JSON.stringify(formData.experiences))
+        payload.append('notes', formData.notes)
+        payload.append('key_skills', (formData.key_skills || []).join(', '))
+        payload.append('consent_lgpd', 'true')
+        payload.append('job_id', jobId || targetJob?.joborder_id || '')
+
+        if (formData.password && !loggedInCandidate) {
+          payload.append('password', formData.password)
+        }
+
+        if (formData.photo) {
+          payload.append('photo', formData.photo)
+        }
+
+        if (formData.resume) {
+          payload.append('resume', formData.resume)
+        }
+
         const res = await registerTalentPool(payload)
         if (res.token) {
           setCandidateAuth(res.token, {
@@ -1343,11 +1365,12 @@ export async function renderTalentPoolRegister(params, appEl) {
         }
         renderSuccessScreen(formData.first_name, res.isNew, res.job_title)
       } catch (err) {
-        showToast({ title: 'Erro na Inscrição', message: err.message, type: 'error' })
-        submitBtn.disabled = false
-        submitBtn.querySelector('span').textContent = targetJob
-          ? 'Confirmar Candidatura & Salvar Perfil'
-          : 'Concluir Cadastro no Banco de Talentos'
+        showToast({ title: 'Atenção', message: err.message, type: 'error', duration: 7000 })
+        isSubmitting = false
+        if (submitBtn) {
+          submitBtn.disabled = false
+          submitBtn.innerHTML = origBtnContent || `<span>${defaultText}</span>`
+        }
       }
     })
   }
