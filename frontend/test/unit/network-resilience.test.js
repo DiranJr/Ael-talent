@@ -8,12 +8,45 @@ import {
 
 describe('Resiliência de Rede Móvel Instável no Envio de Candidatura', () => {
   let originalFetch
-  let originalOnLineDesc
   let mockStorage = {}
+  let hadNavigator = false
+  let originalOnLineDesc = null
+  let createdMockNavigator = false
+
+  function setNavigatorOnLine(val) {
+    if (typeof globalThis.navigator === 'undefined' || globalThis.navigator === null) {
+      createdMockNavigator = true
+      Object.defineProperty(globalThis, 'navigator', {
+        value: { onLine: val },
+        configurable: true,
+        writable: true,
+        enumerable: true,
+      })
+    } else {
+      Object.defineProperty(globalThis.navigator, 'onLine', {
+        value: val,
+        configurable: true,
+        writable: true,
+      })
+    }
+  }
 
   beforeEach(() => {
     originalFetch = globalThis.fetch
-    originalOnLineDesc = Object.getOwnPropertyDescriptor(globalThis.navigator, 'onLine')
+    hadNavigator = typeof globalThis.navigator !== 'undefined' && globalThis.navigator !== null
+    createdMockNavigator = false
+    originalOnLineDesc = null
+
+    if (hadNavigator) {
+      try {
+        originalOnLineDesc = Object.getOwnPropertyDescriptor(globalThis.navigator, 'onLine')
+      } catch {
+        originalOnLineDesc = null
+      }
+    } else {
+      // Cria navigator padrão para o teste se não existir no ambiente Node puro
+      setNavigatorOnLine(true)
+    }
 
     mockStorage = {}
     globalThis.localStorage = {
@@ -32,15 +65,41 @@ describe('Resiliência de Rede Móvel Instável no Envio de Candidatura', () => 
 
   afterEach(() => {
     globalThis.fetch = originalFetch
-    if (originalOnLineDesc) {
-      Object.defineProperty(globalThis.navigator, 'onLine', originalOnLineDesc)
-    } else {
-      Object.defineProperty(globalThis.navigator, 'onLine', {
-        value: true,
-        configurable: true,
-        writable: true,
-      })
+
+    if (createdMockNavigator) {
+      try {
+        delete globalThis.navigator
+      } catch {
+        try {
+          Object.defineProperty(globalThis, 'navigator', {
+            value: undefined,
+            configurable: true,
+            writable: true,
+          })
+        } catch {}
+      }
+    } else if (hadNavigator && globalThis.navigator) {
+      if (originalOnLineDesc) {
+        try {
+          Object.defineProperty(globalThis.navigator, 'onLine', originalOnLineDesc)
+        } catch {
+          globalThis.navigator.onLine = true
+        }
+      } else {
+        try {
+          delete globalThis.navigator.onLine
+        } catch {
+          try {
+            Object.defineProperty(globalThis.navigator, 'onLine', {
+              value: true,
+              configurable: true,
+              writable: true,
+            })
+          } catch {}
+        }
+      }
     }
+
     vi.restoreAllMocks()
   })
 
@@ -89,21 +148,15 @@ describe('Resiliência de Rede Móvel Instável no Envio de Candidatura', () => 
 
     await submitFormDataWithResilience('/talent-pool/register', formData)
 
-    // O spy do console.debug deve ter sido chamado com a tag registration_request_id
     expect(debugSpy).toHaveBeenCalled()
     const callArgs = debugSpy.mock.calls.flat().join(' ')
     expect(callArgs).toContain('registration_request_id')
-    // NÃO deve vazar email, telefone ou dados de formulário
     expect(callArgs).not.toContain('candidato@sigiloso.com')
     expect(callArgs).not.toContain('(94) 99123-4567')
   })
 
   it('deve identificar quando o navegador está offline (navigator.onLine === false)', async () => {
-    Object.defineProperty(globalThis.navigator, 'onLine', {
-      value: false,
-      configurable: true,
-      writable: true,
-    })
+    setNavigatorOnLine(false)
 
     globalThis.fetch = vi.fn().mockRejectedValue(new TypeError('Failed to fetch'))
 
@@ -113,16 +166,11 @@ describe('Resiliência de Rede Móvel Instável no Envio de Candidatura', () => 
       submitFormDataWithResilience('/talent-pool/register', formData)
     ).rejects.toThrow('Você está sem conexão com a internet.')
 
-    // Confirma que não houve retry automático
     expect(globalThis.fetch).toHaveBeenCalledTimes(1)
   })
 
   it('deve identificar oscilação de rede se fetch falhar com navigator.onLine === true', async () => {
-    Object.defineProperty(globalThis.navigator, 'onLine', {
-      value: true,
-      configurable: true,
-      writable: true,
-    })
+    setNavigatorOnLine(true)
 
     globalThis.fetch = vi.fn().mockRejectedValue(new TypeError('Failed to fetch'))
 
@@ -132,7 +180,6 @@ describe('Resiliência de Rede Móvel Instável no Envio de Candidatura', () => 
       submitFormDataWithResilience('/talent-pool/register', formData)
     ).rejects.toThrow('Sua conexão oscilou durante o envio.')
 
-    // Sem retry automático
     expect(globalThis.fetch).toHaveBeenCalledTimes(1)
   })
 
@@ -149,7 +196,6 @@ describe('Resiliência de Rede Móvel Instável no Envio de Candidatura', () => 
 
     const formData = new FormData()
 
-    // Teste com timeout curto (50ms)
     await expect(
       submitFormDataWithResilience('/talent-pool/register', formData, { timeoutMs: 50 })
     ).rejects.toThrow('O envio demorou mais que o esperado.')
@@ -231,7 +277,6 @@ describe('Resiliência de Rede Móvel Instável no Envio de Candidatura', () => 
       })
     })
 
-    // Mock token
     globalThis.localStorage.setItem('ael_candidate_token', 'test-token-xyz')
 
     const formData = new FormData()
