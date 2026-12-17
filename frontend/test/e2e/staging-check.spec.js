@@ -47,7 +47,7 @@ test.describe('STAGING — Jornada do candidato via proxy real', () => {
     await page.waitForTimeout(600)
     await page.click('#next-step-btn')
     await page.waitForTimeout(300)
-    await page.selectOption('#tp-interest-area', { index: 1 })
+    await page.locator('#tp-interest-area input[type="checkbox"]').first().check()
     await page.fill('#tp-desired-role', 'Teste de Staging')
     await page.click('#next-step-btn')
     await page.waitForTimeout(300)

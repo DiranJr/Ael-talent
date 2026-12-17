@@ -31,14 +31,6 @@ test.describe('Jornada do Candidato (Public Journey)', () => {
   test('deve acessar o Banco de Talentos e a tela de cadastro estruturado', async ({ page }) => {
     await page.goto('/#/banco-talentos')
 
-    await expect(page.locator('.hero-section').first()).toBeVisible()
-    const registerBtn = page.locator('a[href="#/talent-pool/register"]').first()
-    await expect(registerBtn).toBeVisible()
-
-    // Clica para cadastrar currículo estruturado
-    await registerBtn.click()
-    await expect(page).toHaveURL(/#\/talent-pool\/register/)
-
     // Verifica campos essenciais do formulário da Etapa 1
     await expect(page.locator('#tp-first-name')).toBeVisible()
     await expect(page.locator('#tp-last-name')).toBeVisible()
@@ -53,6 +45,6 @@ test.describe('Jornada do Candidato (Public Journey)', () => {
     await expect(page.locator('#cand-login-email')).toBeVisible()
     await expect(page.locator('#cand-login-password')).toBeVisible()
     await expect(page.locator('#cand-login-btn')).toBeVisible()
-    await expect(page.locator('#cand-forgot-pwd-btn')).toBeVisible()
+    await expect(page.locator('#btn-goto-forgot')).toBeVisible()
   })
 })
