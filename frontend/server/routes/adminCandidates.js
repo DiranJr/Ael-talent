@@ -9,6 +9,7 @@ import { getDb } from '../db.js'
 import { formatWhatsAppUrl, getCandidateExtraFields, STATUS_MAP, sendError, sendSuccess } from '../helpers.js'
 import { logger } from '../logger.js'
 import { UPLOAD_DIR } from '../upload.js'
+import { getAdminSessionError } from './admin.js'
 
 /**
  * GET /api/admin/candidates
@@ -370,6 +371,9 @@ export async function mintAttachmentDownloadTokenHandler(req, res) {
     }
 
     const db = await getDb()
+    const sessionError = admin && (await getAdminSessionError(db, admin))
+    if (sessionError) return sendError(res, sessionError, 401)
+
     const [rows] = await db.execute(`SELECT data_item_id FROM attachment WHERE attachment_id = ? LIMIT 1`, [id])
     if (rows.length === 0) {
       return sendError(res, 'Anexo não encontrado.', 404)

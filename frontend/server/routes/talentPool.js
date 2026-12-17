@@ -98,15 +98,8 @@ async function getFormattedCandidate(db, candidateId) {
     [candidateId]
   )
 
-  const [activities] = await db.query(
-    `SELECT activity_id, notes, date_created
-     FROM activity
-     WHERE data_item_type = 100 AND data_item_id = ?
-     ORDER BY date_created DESC LIMIT 20`,
-    [candidateId]
-  )
-
-  return formatCandidateProfile(c, extras, apps, attachments, activities)
+  // O histórico de atividades (observações internas do RH) não é enviado ao candidato
+  return formatCandidateProfile(c, extras, apps, attachments)
 }
 
 // ============================================================================

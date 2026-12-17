@@ -96,7 +96,7 @@ if (typeof setInterval !== 'undefined') {
  * Trava de Cooldown de 60 segundos por e-mail e por IP
  */
 export function emailCooldownLimiter(req, res, next) {
-  if (req.headers['x-test-bypass'] === 'ael-test-suite') {
+  if (isTestEnv() && req.headers['x-test-bypass'] === 'ael-test-suite') {
     return next()
   }
 

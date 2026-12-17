@@ -17,6 +17,30 @@ import { logger } from '../logger.js'
  * acesso) mudou desde a emissão do token — isso revoga sessões antigas
  * imediatamente em vez de esperar a expiração natural de até 24h.
  */
+/**
+ * Confere no banco se a sessão do RH continua válida (conta ativa, credenciais e
+ * nível de acesso inalterados). Retorna a mensagem de recusa ou null.
+ */
+export async function getAdminSessionError(db, payload) {
+  const [rows] = await db.execute(
+    `SELECT access_level, is_active, credentials_changed_at FROM user WHERE user_id = ? LIMIT 1`,
+    [payload.user_id]
+  )
+
+  if (!rows.length || !rows[0].is_active) {
+    return 'Conta desativada ou não encontrada. Contate o Super Administrador.'
+  }
+
+  const current = rows[0]
+  const tokenChangedAt = payload.credentials_changed_at || 0
+  const dbChangedAt = current.credentials_changed_at ? new Date(current.credentials_changed_at).getTime() : 0
+
+  if (tokenChangedAt < dbChangedAt || payload.access_level !== current.access_level) {
+    return 'Sessão revogada por alteração de credenciais. Faça login novamente.'
+  }
+  return null
+}
+
 export async function adminAuth(req, res, next) {
   const authHeader = req.headers.authorization
   let token = null
@@ -39,22 +63,8 @@ export async function adminAuth(req, res, next) {
 
   try {
     const db = await getDb()
-    const [rows] = await db.execute(
-      `SELECT access_level, is_active, credentials_changed_at FROM user WHERE user_id = ? LIMIT 1`,
-      [payload.user_id]
-    )
-
-    if (!rows.length || !rows[0].is_active) {
-      return sendError(res, 'Conta desativada ou não encontrada. Contate o Super Administrador.', 401)
-    }
-
-    const current = rows[0]
-    const tokenChangedAt = payload.credentials_changed_at || 0
-    const dbChangedAt = current.credentials_changed_at ? new Date(current.credentials_changed_at).getTime() : 0
-
-    if (tokenChangedAt < dbChangedAt || payload.access_level !== current.access_level) {
-      return sendError(res, 'Sessão revogada por alteração de credenciais. Faça login novamente.', 401)
-    }
+    const sessionError = await getAdminSessionError(db, payload)
+    if (sessionError) return sendError(res, sessionError, 401)
 
     req.adminUser = payload
     req.adminToken = token

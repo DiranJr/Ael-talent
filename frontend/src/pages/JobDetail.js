@@ -2,6 +2,7 @@ import { candidateGetMe, getCandidateToken, getJob, registerTalentPool } from '.
 import { openShareJobModal } from '../components/ShareJobModal.js'
 import { showToast } from '../components/Toast.js'
 import { navigate } from '../router.js'
+import { sanitizeHtml } from '../utils/safeHtml.js'
 
 export async function renderJobDetail({ id }, appEl) {
   // Skeleton estruturado imediato enquanto busca os dados da vaga
@@ -351,10 +352,10 @@ export async function renderJobDetail({ id }, appEl) {
 function renderDescription(text) {
   if (!text) return '<p style="color:var(--ael-muted);">Descrição não disponível.</p>'
 
-  // Se já contiver HTML, sanitizar levemente
+  // HTML vindo do OpenCATS: mantém só a formatação de texto
   const hasHtml = /<[a-z][\s\S]*>/i.test(text)
   if (hasHtml) {
-    return `<div>${text}</div>`
+    return `<div>${sanitizeHtml(text)}</div>`
   }
 
   // Texto plano → converter quebras em parágrafos
@@ -372,7 +373,7 @@ function errorState(msg) {
         <div class="empty-state">
           <div class="empty-state-icon">${alertIcon()}</div>
           <h3>Erro ao carregar vaga</h3>
-          <p>${msg}</p>
+          <p>${escHtml(msg)}</p>
           <a href="#/" class="btn btn-primary">Voltar às vagas</a>
         </div>
       </div>
