@@ -16,8 +16,19 @@ import {
   uploadCandidateResume,
 } from '../api.js'
 
+import {
+  bindCategoryPicker,
+  getCategoryPickerValues,
+  renderCnhPicker,
+  renderInterestAreaPicker,
+  setCategoryPickerError,
+} from '../components/CategoryPicker.js'
 import { showToast } from '../components/Toast.js'
 import { navigate } from '../router.js'
+import { parseCnh, parseList, serializeList } from '../utils/categories.js'
+
+// Áreas oficiais de /api/filters, usadas no formulário de perfil
+let interestAreaOptions = []
 
 export async function renderCandidatePortal(params, appEl) {
   const token = getCandidateToken()
@@ -33,9 +44,17 @@ export async function renderCandidatePortal(params, appEl) {
     const [filtersRes, jobsRes, meRes] = await Promise.all([
       getFilters(),
       getJobs().catch(() => ({ jobs: [] })),
-      token ? candidateGetMe().catch(() => null) : Promise.resolve(null),
+      // 401 = sessão encerrada, 404 = cadastro excluído (voltam ao login); outras falhas são temporárias
+      token
+        ? candidateGetMe().catch((err) => {
+            if (err.status === 401 || err.status === 404) return null
+            throw err
+          })
+        : Promise.resolve(null),
     ])
+    if (!appEl.isConnected) return
     departments = (filtersRes.departments || []).filter((d) => d.value)
+    interestAreaOptions = filtersRes.interest_areas || []
     jobsList = jobsRes.jobs || []
 
     if (token) {
@@ -46,17 +65,36 @@ export async function renderCandidatePortal(params, appEl) {
       }
     }
   } catch (err) {
-    clearCandidateAuth()
+    if (!appEl.isConnected) return
+    // Falha temporária de comunicação não encerra a sessão do candidato
+    renderPortalLoadError(appEl, err, () => renderCandidatePortal(params, appEl))
+    return
   }
 
   if (!candidateData) {
-    renderAuthScreen(appEl, departments, params)
+    renderAuthScreen(appEl, departments, params, jobsList)
   } else {
     renderPortalDashboard(appEl, candidateData, departments, jobsList)
   }
 }
 
-function renderAuthScreen(appEl, departments, initialParams = {}) {
+function renderPortalLoadError(appEl, err, onRetry) {
+  appEl.innerHTML = `
+    <div class="section" style="padding-top: calc(var(--ael-header-h) + 2.5rem);">
+      <div class="container">
+        <div class="empty-state" role="alert">
+          <div class="empty-state-icon">⚠️</div>
+          <h3>Não foi possível carregar o portal</h3>
+          <p>${escHtml(err?.message || 'Ocorreu um erro inesperado.')}</p>
+          <button type="button" class="btn btn-primary" id="portal-load-retry-btn">Tentar novamente</button>
+        </div>
+      </div>
+    </div>
+  `
+  appEl.querySelector('#portal-load-retry-btn')?.addEventListener('click', onRetry)
+}
+
+function renderAuthScreen(appEl, departments, initialParams = {}, jobsList = []) {
   // Modos: 'login' | 'forgot' | 'reset' | 'first_access'
   let currentMode = initialParams?.token ? 'reset' : 'login'
   let pendingEmail = ''
@@ -88,6 +126,7 @@ function renderAuthScreen(appEl, departments, initialParams = {}) {
   }
 
   function renderForm() {
+    if (!appEl.isConnected) return
     let cardContent = ''
 
     if (currentMode === 'login') {
@@ -416,7 +455,7 @@ function renderAuthScreen(appEl, departments, initialParams = {}) {
         if (res.token && res.candidate) {
           setCandidateAuth(res.token, res.candidate)
           showToast({ title: 'Acesso Autorizado', message: `Olá, ${res.candidate.first_name}!`, type: 'success' })
-          renderPortalDashboard(appEl, res.candidate, departments)
+          renderPortalDashboard(appEl, res.candidate, departments, jobsList)
         }
       } catch (err) {
         showToast({ title: 'Erro de Acesso', message: err.message, type: 'error' })
@@ -507,7 +546,7 @@ function renderAuthScreen(appEl, departments, initialParams = {}) {
             message: `Olá, ${res.candidate.first_name}! Você já está conectado.`,
             type: 'success',
           })
-          renderPortalDashboard(appEl, res.candidate, departments)
+          renderPortalDashboard(appEl, res.candidate, departments, jobsList)
         } else {
           showToast({ title: 'Sucesso', message: res.message || 'Senha redefinida com sucesso!', type: 'success' })
           currentMode = 'login'
@@ -545,7 +584,7 @@ function renderAuthScreen(appEl, departments, initialParams = {}) {
         const res = await candidateSetPassword(email, pass)
         setCandidateAuth(res.token, res.candidate)
         showToast({ title: 'Senha Cadastrada', message: res.message || 'Senha criada com sucesso!', type: 'success' })
-        renderPortalDashboard(appEl, res.candidate, departments)
+        renderPortalDashboard(appEl, res.candidate, departments, jobsList)
       } catch (err) {
         showToast({ title: 'Erro ao Cadastrar Senha', message: err.message, type: 'error' })
         btn.disabled = false
@@ -562,6 +601,7 @@ function renderPortalDashboard(appEl, cand, departments, jobsList = []) {
   let activeTab = 'candidaturas' // 'candidaturas' ou 'perfil'
 
   function renderView() {
+    if (!appEl.isConnected) return
     const apps = cand.applications || []
     const edus = cand.educations || []
     const exps = cand.experiences || []
@@ -878,17 +918,13 @@ function renderPortalDashboard(appEl, cand, departments, jobsList = []) {
                   </div>
                 </div>
 
-                <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 1rem;">
-                  <div class="form-group">
-                    <label class="form-label">Área de Interesse *</label>
-                    <select id="prof-area" class="form-control" required>
-                      ${departments.map((d) => `<option value="${escAttr(d.name)}" ${cand.interest_area === d.name ? 'selected' : ''}>${escHtml(d.name)}</option>`).join('')}
-                    </select>
-                  </div>
-                  <div class="form-group">
-                    <label class="form-label">Cargo Desejado</label>
-                    <input type="text" id="prof-desired-role" class="form-control" value="${escAttr(cand.desired_role)}" />
-                  </div>
+                ${renderInterestAreaPicker({ id: 'prof-area', options: interestAreaOptions, selected: parseList(cand.interest_area) })}
+
+                ${renderCnhPicker({ id: 'prof-cnh', selected: parseCnh(cand.driver_license) })}
+
+                <div class="form-group">
+                  <label class="form-label" for="prof-desired-role">Cargo Desejado</label>
+                  <input type="text" id="prof-desired-role" class="form-control" value="${escAttr(cand.desired_role)}" />
                 </div>
 
                 <div class="form-group">
@@ -1074,7 +1110,14 @@ function renderPortalDashboard(appEl, cand, departments, jobsList = []) {
     cand.last_name = document.getElementById('prof-last-name')?.value.trim() ?? cand.last_name
     cand.phone = document.getElementById('prof-phone')?.value.trim() ?? cand.phone
     cand.city = document.getElementById('prof-city')?.value.trim() ?? cand.city
-    cand.interest_area = document.getElementById('prof-area')?.value ?? cand.interest_area
+    const areas = getCategoryPickerValues('prof-area')
+    if (areas) {
+      // Guarda as áreas realmente salvas: a candidatura em 1 clique não usa edições pendentes
+      cand.saved_interest_area ??= cand.interest_area
+      cand.interest_area = serializeList(areas)
+    }
+    const cnh = getCategoryPickerValues('prof-cnh')
+    if (cnh) cand.driver_license = serializeList(cnh)
     cand.desired_role = document.getElementById('prof-desired-role')?.value.trim() ?? cand.desired_role
     cand.notes = document.getElementById('prof-notes')?.value.trim() ?? cand.notes
 
@@ -1120,7 +1163,7 @@ function renderPortalDashboard(appEl, cand, departments, jobsList = []) {
     document.getElementById('cand-logout-btn')?.addEventListener('click', () => {
       clearCandidateAuth()
       showToast({ title: 'Sessão Encerrada', message: 'Você saiu do portal do candidato.', type: 'info' })
-      renderAuthScreen(appEl, departments)
+      renderAuthScreen(appEl, departments, {}, jobsList)
     })
 
     // Tabs
@@ -1202,14 +1245,25 @@ function renderPortalDashboard(appEl, cand, departments, jobsList = []) {
       })
     })
 
+    // Seletores de áreas de interesse e CNH
+    bindCategoryPicker('prof-area')
+    bindCategoryPicker('prof-cnh')
+
     // Salvar Perfil
     document.getElementById('cand-edit-profile-form')?.addEventListener('submit', async (e) => {
       e.preventDefault()
+      saveCurrentProfileForm()
+
+      if (!cand.interest_area) {
+        const message = 'Selecione pelo menos uma área de interesse.'
+        setCategoryPickerError('prof-area', message)
+        showToast({ title: 'Atenção', message, type: 'error' })
+        return
+      }
+
       const btn = document.getElementById('save-profile-btn')
       btn.disabled = true
       btn.querySelector('span').textContent = 'Salvando...'
-
-      saveCurrentProfileForm()
 
       const payload = new FormData()
       payload.append('first_name', document.getElementById('prof-first-name').value.trim())
@@ -1218,7 +1272,8 @@ function renderPortalDashboard(appEl, cand, departments, jobsList = []) {
       payload.append('phone', document.getElementById('prof-phone').value.trim())
       payload.append('city', document.getElementById('prof-city').value.trim())
       payload.append('state', cand.state || 'PA')
-      payload.append('interest_area', document.getElementById('prof-area').value)
+      payload.append('interest_area', cand.interest_area)
+      payload.append('driver_license', cand.driver_license)
       payload.append('desired_role', document.getElementById('prof-desired-role').value.trim())
       payload.append('notes', document.getElementById('prof-notes').value.trim())
       payload.append('educations', JSON.stringify(cand.educations || []))
@@ -1263,7 +1318,8 @@ function renderPortalDashboard(appEl, cand, departments, jobsList = []) {
           payload.append('phone', cand.phone || '')
           payload.append('city', cand.city || '')
           payload.append('state', cand.state || 'PA')
-          payload.append('interest_area', jobDept || cand.interest_area || 'Geral')
+          // Mantém as áreas salvas; o departamento da vaga só entra se não houver nenhuma
+          payload.append('interest_area', (cand.saved_interest_area ?? cand.interest_area) || jobDept || 'Geral')
           payload.append('desired_role', jobTitle || cand.desired_role || '')
           payload.append('job_id', jobId)
           payload.append('educations', JSON.stringify(cand.educations || []))

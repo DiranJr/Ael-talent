@@ -3,6 +3,7 @@
  * Consulta joborders publicados do banco OpenCATS
  */
 
+import { buildInterestAreas, DEFAULT_INTEREST_AREAS, decodeFieldOptions } from '../../src/utils/categories.js'
 import { getDb } from '../db.js'
 import { sendError, sendSuccess } from '../helpers.js'
 
@@ -98,7 +99,6 @@ export async function jobDetailHandler(req, res) {
         jo.openings,
         jo.date_created,
         jo.date_modified,
-        jo.notes,
         c.name AS company_name
       FROM
         joborder jo
@@ -124,6 +124,24 @@ export async function jobDetailHandler(req, res) {
     console.error('[/api/jobs/:id] Erro:', err.message)
     return sendError(res, 'Erro ao buscar detalhes da vaga.', 500)
   }
+}
+
+/**
+ * Áreas de interesse oferecidas ao candidato: opções oficiais configuradas no
+ * OpenCATS (extra_field_settings) somadas aos departamentos cadastrados pelo RH.
+ */
+export async function getInterestAreas(db) {
+  const [settingRows] = await db.execute(`
+    SELECT extra_field_options FROM extra_field_settings
+    WHERE data_item_type = 100 AND field_name = 'Area de Interesse'
+  `)
+  const [deptRows] = await db.execute('SELECT name FROM company_department')
+
+  const official = settingRows.flatMap((r) => decodeFieldOptions(r.extra_field_options))
+  return buildInterestAreas(
+    official.length ? official : DEFAULT_INTEREST_AREAS,
+    deptRows.map((r) => r.name)
+  )
 }
 
 /**
@@ -168,10 +186,14 @@ export async function filtersHandler(req, res) {
       }
     })
 
+    // 3. Áreas de interesse (cadastro do candidato e filtro do Banco de Talentos)
+    const interestAreas = await getInterestAreas(db)
+
     return res.json({
       success: true,
       departments,
       locations,
+      interest_areas: interestAreas.map((area) => ({ value: area, label: area })),
     })
   } catch (err) {
     console.error('[/api/filters] Erro:', err.message)

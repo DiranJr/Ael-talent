@@ -7,9 +7,11 @@ import './styles/base.css'
 import './styles/components.css'
 import './styles/admin.css'
 
+import { hasValidAdminSession, setAdminSessionExpiredHandler } from './api.js'
 import { renderFooter } from './components/Footer.js'
 import { renderHeader } from './components/Header.js'
-import { initRouter, route } from './router.js'
+import { showToast } from './components/Toast.js'
+import { getCurrentPath, initRouter, navigate, reloadRoute, route, setRouteGuard } from './router.js'
 
 const appEl = document.getElementById('app')
 const mainEl = document.createElement('main')
@@ -59,6 +61,36 @@ route('/admin/candidates', () => import('./pages/admin/AdminCandidates.js').then
 route('/admin/talent-pool', () => import('./pages/admin/AdminTalentPool.js').then((m) => m.renderAdminTalentPool))
 route('/admin/departments', () => import('./pages/admin/AdminDepartments.js').then((m) => m.renderAdminDepartments))
 route('/admin/users', () => import('./pages/admin/AdminUsers.js').then((m) => m.renderAdminUsers))
+
+// ─── Sessão do RH ──────────────────────────────────────────────
+const isAdminPath = (path) => path === '/admin' || path.startsWith('/admin/')
+
+// Nenhuma tela do painel é montada sem token e perfil carregados. Sessão vencida é
+// recusada pelo servidor e tratada em setAdminSessionExpiredHandler. A guarda não
+// apaga nada na tela de login: o armazenamento é compartilhado entre as abas.
+setRouteGuard((path) => {
+  if (!isAdminPath(path)) return null
+  const isValid = hasValidAdminSession()
+  if (path === '/admin/login') {
+    return isValid ? '/admin' : null
+  }
+  return isValid ? null : '/admin/login'
+})
+
+setAdminSessionExpiredHandler(() => {
+  if (!isAdminPath(getCurrentPath())) return
+  showToast({
+    title: 'Sessão encerrada',
+    message: 'Sua sessão expirou. Entre novamente para continuar.',
+    type: 'error',
+  })
+  navigate('/admin/login')
+})
+
+// Login/logout feito em outra aba: esta aba acompanha a sessão atual do navegador
+window.addEventListener('storage', (e) => {
+  if (e.key === 'ael_admin_token' && isAdminPath(getCurrentPath())) reloadRoute()
+})
 
 // ─── Inicia o router ───────────────────────────────────────────
 initRouter(mainEl)

@@ -2,17 +2,11 @@
  * A&L Talent Admin — Tela de Login do RH
  */
 
-import { adminLogin, getAdminToken } from '../../api.js'
+import { adminLogin } from '../../api.js'
 import { showToast } from '../../components/Toast.js'
 import { navigate } from '../../router.js'
 
 export async function renderAdminLogin(params, appEl) {
-  // Se já logado, redireciona
-  if (getAdminToken()) {
-    navigate('/admin')
-    return
-  }
-
   appEl.innerHTML = `
     <div style="
       min-height: 100vh;

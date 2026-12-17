@@ -10,8 +10,9 @@ import {
   adminSetUserStatus,
   adminUpdateUser,
   getAdminUser,
+  isSessionInterrupted,
 } from '../../api.js'
-import { renderAdminLayout } from '../../components/AdminLayout.js'
+import { bindAdminLayoutEvents, renderAdminLayout, renderAdminLoadError } from '../../components/AdminLayout.js'
 import { showToast } from '../../components/Toast.js'
 
 function escHtml(str) {
@@ -36,11 +37,17 @@ export async function renderAdminUsers(params, appEl) {
       const res = await adminGetUsers()
       users = res.users || []
     } catch (err) {
-      showToast({ title: 'Erro', message: err.message || 'Erro ao carregar equipe.', type: 'error' })
-    } finally {
-      isLoading = false
-      render()
+      if (!appEl.isConnected || isSessionInterrupted(err)) return
+      renderAdminLoadError(appEl, err, {
+        title: 'Equipe & Recrutadores',
+        activeRoute: '/admin/users',
+        onRetry: () => renderAdminUsers(params, appEl),
+      })
+      return
     }
+    if (!appEl.isConnected) return
+    isLoading = false
+    render()
   }
 
   function render() {
@@ -55,6 +62,7 @@ export async function renderAdminUsers(params, appEl) {
       `,
         { title: 'Equipe & Recrutadores', activeRoute: '/admin/users' }
       )
+      bindAdminLayoutEvents(appEl)
       return
     }
 
@@ -263,6 +271,7 @@ export async function renderAdminUsers(params, appEl) {
       topActionsHtml: topActions,
     })
 
+    bindAdminLayoutEvents(appEl)
     bindEvents()
   }
 

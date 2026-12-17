@@ -27,6 +27,7 @@ import {
   adminDeleteDepartmentHandler,
   adminGetDepartmentsHandler,
   adminLoginHandler,
+  adminLogoutHandler,
   adminStatsHandler,
 } from './routes/admin.js'
 import {
@@ -39,6 +40,7 @@ import {
 import {
   adminCreateJobHandler,
   adminDeleteJobHandler,
+  adminGetJobHandler,
   adminGetJobsHandler,
   adminToggleJobStatusHandler,
   adminUpdateJobHandler,
@@ -209,6 +211,13 @@ app.use(
 
 app.use(express.json({ limit: '2mb' }))
 
+// Respostas autenticadas não podem ficar em cache do navegador ou de proxies:
+// em computador compartilhado, dados de uma sessão não devem sobreviver a ela.
+app.use(['/api/admin', '/api/talent-pool'], (_req, res, next) => {
+  res.setHeader('Cache-Control', 'no-store')
+  next()
+})
+
 // ─── Rotas Públicas ─────────────────────────────────────────────
 app.get('/api/health', async (req, res) => {
   try {
@@ -236,6 +245,7 @@ app.post('/api/apply', upload.single('resume'), applyHandler)
 // ─── Rotas Administrativas (RH) — Protegidas ────────────────────
 // Login Administrativo com Rate Limiting
 app.post('/api/admin/login', adminAuthLimiter, adminLoginHandler)
+app.post('/api/admin/logout', adminAuth, adminLogoutHandler)
 
 // Dashboard Stats (Protegido)
 app.get('/api/admin/stats', adminAuth, adminStatsHandler)
@@ -243,6 +253,7 @@ app.get('/api/admin/stats', adminAuth, adminStatsHandler)
 // Gestão de Vagas (Protegido)
 app.get('/api/admin/jobs', adminAuth, adminGetJobsHandler)
 app.post('/api/admin/jobs', adminAuth, adminCreateJobHandler)
+app.get('/api/admin/jobs/:id', adminAuth, adminGetJobHandler)
 app.put('/api/admin/jobs/:id', adminAuth, adminUpdateJobHandler)
 app.patch('/api/admin/jobs/:id/status', adminAuth, adminToggleJobStatusHandler)
 app.delete('/api/admin/jobs/:id', adminAuth, adminDeleteJobHandler)
@@ -286,6 +297,8 @@ const MULTER_ERROR_MESSAGES = {
   LIMIT_FILE_SIZE: 'O arquivo excede o limite máximo permitido de 5MB.',
   LIMIT_UNEXPECTED_FILE: 'Campo de arquivo inesperado no envio.',
   LIMIT_FILE_COUNT: 'Envie apenas um arquivo por vez.',
+  LIMIT_FIELD_VALUE: 'Um dos campos do formulário excede o tamanho permitido.',
+  LIMIT_FIELD_COUNT: 'O formulário enviado tem campos demais.',
 }
 
 app.use((err, req, res, _next) => {

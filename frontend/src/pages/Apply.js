@@ -13,6 +13,7 @@ export async function renderApply({ id }, appEl) {
     const data = await getJob(id)
     job = data.job || data
   } catch (_) {}
+  if (!appEl.isConnected) return
 
   const title = job?.title || 'Vaga'
 

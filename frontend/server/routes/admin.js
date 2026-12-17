@@ -4,7 +4,7 @@
 
 import bcrypt from 'bcryptjs'
 import crypto from 'crypto'
-import { signAdminToken, verifyAdminToken } from '../auth/tokens.js'
+import { revokeAdminToken, signAdminToken, verifyAdminToken } from '../auth/tokens.js'
 import { getDb } from '../db.js'
 import { getUserRoleLabel, sendError, sendSuccess } from '../helpers.js'
 import { logger } from '../logger.js'
@@ -57,6 +57,7 @@ export async function adminAuth(req, res, next) {
     }
 
     req.adminUser = payload
+    req.adminToken = token
     next()
   } catch (err) {
     console.error('[adminAuth] Erro ao validar sessão:', err.message)
@@ -185,6 +186,19 @@ export async function adminLoginHandler(req, res) {
     console.error('[/api/admin/login] Erro:', err.message)
     return sendError(res, 'Erro no servidor de autenticação.', 500)
   }
+}
+
+/**
+ * POST /api/admin/logout
+ * Encerra a sessão atual: o token deixa de ser aceito imediatamente
+ */
+export function adminLogoutHandler(req, res) {
+  revokeAdminToken(req.adminToken, req.adminUser.exp)
+  logger.info('AUDIT: logout administrativo realizado', {
+    requestId: req.id,
+    extra: { action: 'admin.logout', user_id: req.adminUser.user_id },
+  })
+  return sendSuccess(res, {}, 'Sessão encerrada com sucesso!')
 }
 
 /**

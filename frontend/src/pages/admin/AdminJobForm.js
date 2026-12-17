@@ -6,37 +6,58 @@ import {
   adminCreateDepartment,
   adminCreateJob,
   adminGetDepartments,
+  adminGetJob,
   adminGetUsers,
   adminUpdateJob,
-  getJob,
+  getAdminUser,
+  isSessionInterrupted,
 } from '../../api.js'
 import { bindAdminLayoutEvents, renderAdminLayout } from '../../components/AdminLayout.js'
 import { openShareJobModal } from '../../components/ShareJobModal.js'
 import { showToast } from '../../components/Toast.js'
 import { navigate } from '../../router.js'
 
+const JOB_TYPES = [
+  ['Full Time', 'CLT / Efetivo (Full Time)'],
+  ['PJ', 'Prestador de Serviços (PJ)'],
+  ['Estágio', 'Estágio'],
+  ['Temporário', 'Temporário / Obra'],
+]
+
 export async function renderAdminJobForm({ id }, appEl) {
   const isEditing = Boolean(id)
   let existingJob = null
   let departments = []
   let recruiters = []
+  const layoutOptions = { title: isEditing ? 'Editar Vaga' : 'Nova Vaga', activeRoute: '/admin/jobs' }
 
   try {
     const [deptRes, usersRes, jobRes] = await Promise.all([
       adminGetDepartments(),
-      adminGetUsers().catch(() => ({ users: [] })),
-      isEditing ? getJob(id).catch(() => null) : Promise.resolve(null),
+      // A lista de usuários é exclusiva do Super Admin; os demais perfis seguem sem ela
+      adminGetUsers().catch((err) => {
+        if (isSessionInterrupted(err)) throw err
+        return { users: [] }
+      }),
+      isEditing ? adminGetJob(id) : Promise.resolve(null),
     ])
+    if (!appEl.isConnected) return
     departments = deptRes.departments || []
     recruiters = usersRes.users || []
-    if (jobRes) {
-      existingJob = jobRes.job || null
+    if (isEditing) {
+      existingJob = jobRes?.job
+      if (!existingJob) throw new Error('Os dados da vaga não foram recebidos.')
     }
   } catch (err) {
-    if (err.message.includes('401')) {
-      navigate('/admin/login')
-      return
-    }
+    if (isSessionInterrupted(err) || !appEl.isConnected) return
+    // Nunca abrir o formulário vazio: salvar sobrescreveria a vaga com dados em branco
+    appEl.innerHTML = renderAdminLayout(renderLoadError(err, isEditing), layoutOptions)
+    bindAdminLayoutEvents(appEl)
+    appEl.querySelector('#job-form-retry-btn')?.addEventListener('click', (e) => {
+      e.currentTarget.disabled = true
+      renderAdminJobForm({ id }, appEl)
+    })
+    return
   }
 
   const job = existingJob || {
@@ -54,6 +75,11 @@ export async function renderAdminJobForm({ id }, appEl) {
   }
 
   const isPublicChecked = job.status === 'Active-Share' || job.public === 1
+  const currentRecruiterId = job.recruiter_id ? String(job.recruiter_id) : ''
+  const recruiterOptions = recruiters.filter((u) => u.is_active || String(u.user_id) === currentRecruiterId)
+  const isRecruiterListed = recruiterOptions.some((u) => String(u.user_id) === currentRecruiterId)
+  // Sem a lista de usuários não há o que escolher: apenas exibe o responsável atual
+  const isRecruiterLocked = isEditing && !recruiterOptions.length
 
   const content = `
     <div style="max-width: 800px; margin-inline: auto;">
@@ -93,6 +119,7 @@ export async function renderAdminJobForm({ id }, appEl) {
               class="form-control"
               placeholder="Ex: Engenheiro de Planejamento, Assistente Administrativo..."
               value="${escAttr(job.title)}"
+              maxlength="64"
               required
             />
           </div>
@@ -122,18 +149,24 @@ export async function renderAdminJobForm({ id }, appEl) {
 
             <div class="form-group">
               <label class="form-label" for="job-recruiter">Recrutador(a) Responsável</label>
-              <select id="job-recruiter" name="recruiter_id" class="form-control">
-                <option value="">Selecione o(a) recrutador(a)</option>
-                ${recruiters
+              <select id="job-recruiter" name="recruiter_id" class="form-control" ${isRecruiterLocked ? 'disabled' : ''}>
+                ${currentRecruiterId ? '' : `<option value="">${isRecruiterLocked ? 'Não atribuído' : 'Selecione o(a) recrutador(a)'}</option>`}
+                ${
+                  currentRecruiterId && !isRecruiterListed
+                    ? `<option value="${escAttr(currentRecruiterId)}" selected>${escHtml(job.recruiter_name || `Usuário #${currentRecruiterId}`)}</option>`
+                    : ''
+                }
+                ${recruiterOptions
                   .map(
                     (u) => `
-                  <option value="${u.user_id}" ${String(u.user_id) === String(job.recruiter_id || job.recruiter) ? 'selected' : ''}>
+                  <option value="${u.user_id}" ${String(u.user_id) === currentRecruiterId ? 'selected' : ''}>
                     ${escHtml(u.full_name)} (${escHtml(u.role)})
                   </option>
                 `
                   )
                   .join('')}
               </select>
+              ${isRecruiterLocked ? '<div class="form-hint">Apenas o Super Administrador pode alterar o responsável.</div>' : ''}
             </div>
           </div>
 
@@ -142,10 +175,13 @@ export async function renderAdminJobForm({ id }, appEl) {
             <div class="form-group">
               <label class="form-label" for="job-type">Regime de Contratação</label>
               <select id="job-type" name="type" class="form-control">
-                <option value="Full Time" ${job.type === 'Full Time' ? 'selected' : ''}>CLT / Efetivo (Full Time)</option>
-                <option value="PJ" ${job.type === 'PJ' ? 'selected' : ''}>Prestador de Serviços (PJ)</option>
-                <option value="Estágio" ${job.type === 'Estágio' ? 'selected' : ''}>Estágio</option>
-                <option value="Temporário" ${job.type === 'Temporário' ? 'selected' : ''}>Temporário / Obra</option>
+                ${
+                  // Tipo fora da lista (ex.: cadastrado no OpenCATS) vira opção extra para não ser trocado ao salvar
+                  JOB_TYPES.some(([value]) => value === job.type)
+                    ? ''
+                    : `<option value="${escAttr(job.type)}" selected>${escHtml(job.type || 'Não informado')}</option>`
+                }
+                ${JOB_TYPES.map(([value, label]) => `<option value="${value}" ${job.type === value ? 'selected' : ''}>${label}</option>`).join('')}
               </select>
             </div>
 
@@ -157,7 +193,8 @@ export async function renderAdminJobForm({ id }, appEl) {
                 type="text"
                 class="form-control"
                 placeholder="Ex: Parauapebas..."
-                value="${escAttr(job.city || 'Parauapebas')}"
+                value="${escAttr(job.city)}"
+                maxlength="64"
                 required
               />
             </div>
@@ -171,7 +208,7 @@ export async function renderAdminJobForm({ id }, appEl) {
                 class="form-control"
                 placeholder="PA"
                 maxlength="2"
-                value="${escAttr(job.state || 'PA')}"
+                value="${escAttr(job.state)}"
                 required
               />
             </div>
@@ -183,8 +220,10 @@ export async function renderAdminJobForm({ id }, appEl) {
                 name="openings"
                 type="number"
                 min="1"
+                max="9999"
                 class="form-control"
                 value="${job.openings || 1}"
+                required
               />
             </div>
           </div>
@@ -207,14 +246,14 @@ export async function renderAdminJobForm({ id }, appEl) {
           <!-- NOTAS INTERNAS (PRIVADAS) -->
           <div class="form-group">
             <label class="form-label" for="job-notes">Observações Internas do RH <span style="font-weight:400;color:var(--ael-muted);">(visível apenas para a equipe)</span></label>
-            <input
+            <textarea
               id="job-notes"
               name="notes"
-              type="text"
+              rows="2"
               class="form-control"
               placeholder="Ex: Alinhado com Gestor Carlos · Foco em candidatos com experiência em mina"
-              value="${escAttr(job.notes || '')}"
-            />
+              style="resize: vertical; font-family: inherit; line-height: 1.6;"
+            >${escHtml(job.notes || '')}</textarea>
           </div>
 
           <!-- SWITCH DE PUBLICAÇÃO -->
@@ -232,6 +271,7 @@ export async function renderAdminJobForm({ id }, appEl) {
               <div style="font-weight: 700; color: var(--ael-ink); font-size: 0.9375rem;">Publicar no Portal de Carreiras</div>
               <div style="font-size: 0.8125rem; color: var(--ael-muted);">
                 Se desmarcado, a vaga fica salva como rascunho / oculta do mural público.
+                ${isEditing ? `<br>Situação atual: <strong>${escHtml(getStatusLabel(job))}</strong>. Só muda se você alterar esta chave.` : ''}
               </div>
             </div>
             <label class="switch" style="position: relative; display: inline-block; width: 48px; height: 26px;">
@@ -255,20 +295,119 @@ export async function renderAdminJobForm({ id }, appEl) {
     </div>
   `
 
-  appEl.innerHTML = renderAdminLayout(content, {
-    title: isEditing ? 'Editar Vaga' : 'Nova Vaga',
-    activeRoute: '/admin/jobs',
-  })
+  appEl.innerHTML = renderAdminLayout(content, layoutOptions)
 
   bindAdminLayoutEvents(appEl)
-  bindFormEvents(isEditing, id)
+  bindFormEvents(appEl, { isEditing, id, job })
 }
 
-function bindFormEvents(isEditing, id) {
+function getStatusLabel(job) {
+  if (job.status === 'Closed' || job.status === 'Canceled') return 'Encerrada'
+  if (job.status === 'On Hold') return 'Pausada'
+  return job.status === 'Active-Share' || job.public === 1 ? 'Publicada' : job.status
+}
+
+function renderLoadError(err, isEditing) {
+  return `
+    <div class="empty-state" role="alert">
+      <div class="empty-state-icon">⚠️</div>
+      <h3>${isEditing ? 'Não foi possível abrir esta vaga' : 'Não foi possível abrir o formulário'}</h3>
+      <p>${escHtml(err?.message || 'Erro ao carregar os dados. Tente novamente.')}</p>
+      <div style="display: flex; gap: 0.75rem; justify-content: center; flex-wrap: wrap; margin-top: 1.25rem;">
+        <button type="button" class="btn btn-primary" id="job-form-retry-btn">Tentar novamente</button>
+        <a href="#/admin/jobs" class="btn btn-outline">Voltar para Vagas</a>
+      </div>
+    </div>
+  `
+}
+
+/** Lê os valores atuais dos campos, com as mesmas chaves do payload da API */
+function readFormValues() {
+  const value = (fieldId) => document.getElementById(fieldId).value
+  return {
+    title: value('job-title').trim(),
+    department_id: value('job-department'),
+    recruiter_id: value('job-recruiter') || null,
+    type: value('job-type'),
+    city: value('job-city').trim(),
+    state: value('job-state').trim().toUpperCase(),
+    openings: Number(value('job-openings')),
+    description: value('job-desc').trim(),
+    notes: value('job-notes').trim(),
+    is_public: document.getElementById('job-is-public').checked,
+  }
+}
+
+/**
+ * Na edição envia só o que o usuário alterou: o servidor preserva o restante
+ * (status, publicação e valores legados que o formulário não representa).
+ */
+function buildUpdatePayload(values, initialValues, job) {
+  const changed = Object.entries(values).filter(([field, value]) => value !== initialValues[field])
+  const payload = { title: values.title, ...Object.fromEntries(changed) }
+
+  if (payload.is_public === false) {
+    const isClosed = job.status === 'Closed' || job.status === 'Canceled'
+    payload.status = isClosed ? job.status : 'On Hold'
+  }
+  return payload
+}
+
+// ─── Rascunho de sessão expirada ───────────────────────────────
+// Se a sessão vencer ao salvar, o que foi digitado fica guardado nesta aba e é
+// devolvido ao mesmo usuário quando ele reabrir o mesmo formulário.
+const DRAFT_KEY = 'ael_admin_job_draft'
+const FIELD_IDS = {
+  title: 'job-title',
+  department_id: 'job-department',
+  recruiter_id: 'job-recruiter',
+  type: 'job-type',
+  city: 'job-city',
+  state: 'job-state',
+  openings: 'job-openings',
+  description: 'job-desc',
+  notes: 'job-notes',
+}
+
+function saveDraft(draft) {
+  try {
+    sessionStorage.setItem(DRAFT_KEY, JSON.stringify(draft))
+    return true
+  } catch {
+    return false
+  }
+}
+
+function restoreDraft(userId, jobId) {
+  let draft = null
+  try {
+    draft = JSON.parse(sessionStorage.getItem(DRAFT_KEY) || 'null')
+  } catch {
+    return
+  }
+  if (!draft || draft.userId !== userId || draft.jobId !== jobId) return
+  sessionStorage.removeItem(DRAFT_KEY)
+
+  for (const [field, value] of Object.entries(draft.changed)) {
+    if (field === 'is_public') document.getElementById('job-is-public').checked = value
+    else if (FIELD_IDS[field]) document.getElementById(FIELD_IDS[field]).value = value ?? ''
+  }
+  showToast({
+    title: 'Alterações recuperadas',
+    message: 'Recuperamos o que você havia digitado. Confira e salve novamente.',
+    type: 'success',
+  })
+}
+
+function bindFormEvents(appEl, { isEditing, id, job }) {
   const form = document.getElementById('admin-job-form')
   const submitBtn = document.getElementById('job-submit-btn')
   const isPublicToggle = document.getElementById('job-is-public')
   const slider = isPublicToggle?.nextElementSibling
+  const initialValues = readFormValues()
+  const userId = getAdminUser()?.user_id
+  const jobId = isEditing ? String(id) : 'new'
+  restoreDraft(userId, jobId)
 
   if (isPublicToggle && slider) {
     const updateSlider = () => {
@@ -285,6 +424,7 @@ function bindFormEvents(isEditing, id) {
 
     try {
       const res = await adminCreateDepartment(name.trim())
+      if (!appEl.isConnected) return
       showToast({ title: 'Área criada!', message: `Departamento "${name}" adicionado.`, type: 'success' })
 
       const select = document.getElementById('job-department')
@@ -294,43 +434,23 @@ function bindFormEvents(isEditing, id) {
       newOpt.selected = true
       select.appendChild(newOpt)
     } catch (err) {
+      if (isSessionInterrupted(err)) return
       showToast({ title: 'Erro', message: err.message, type: 'error' })
     }
   })
 
   // Compartilhar Vaga
-  if (isEditing && job) {
-    document.getElementById('form-share-job-btn')?.addEventListener('click', () => {
-      openShareJobModal({
-        ...job,
-        joborder_id: id,
-        department_name:
-          departments.find((d) => String(d.company_department_id) === String(job.company_department_id))?.name ||
-          'Geral',
-      })
-    })
-  }
+  document.getElementById('form-share-job-btn')?.addEventListener('click', () => openShareJobModal(job))
 
   // Submit
   form?.addEventListener('submit', async (e) => {
     e.preventDefault()
+    if (submitBtn.disabled) return
 
-    const isPublic = document.getElementById('job-is-public').checked
-    const recruiterId = document.getElementById('job-recruiter').value
-
-    const payload = {
-      title: document.getElementById('job-title').value.trim(),
-      department_id: document.getElementById('job-department').value,
-      recruiter_id: recruiterId || null,
-      type: document.getElementById('job-type').value,
-      city: document.getElementById('job-city').value.trim(),
-      state: document.getElementById('job-state').value.trim().toUpperCase(),
-      openings: parseInt(document.getElementById('job-openings').value) || 1,
-      description: document.getElementById('job-desc').value.trim(),
-      notes: document.getElementById('job-notes').value.trim(),
-      is_public: isPublic,
-      status: isPublic ? 'Active-Share' : 'On Hold',
-    }
+    const values = readFormValues()
+    const payload = isEditing
+      ? buildUpdatePayload(values, initialValues, job)
+      : { ...values, status: values.is_public ? 'Active-Share' : 'On Hold' }
 
     submitBtn.disabled = true
     submitBtn.querySelector('span').textContent = isEditing ? 'Salvando...' : 'Criando...'
@@ -343,8 +463,20 @@ function bindFormEvents(isEditing, id) {
         await adminCreateJob(payload)
         showToast({ title: 'Vaga criada!', message: 'A vaga já está visível para a equipe.', type: 'success' })
       }
-      navigate('/admin/jobs')
+      // Se o usuário já saiu da tela durante o salvamento, não o puxa de volta
+      if (appEl.isConnected) navigate('/admin/jobs')
     } catch (err) {
+      if (err.status === 401) {
+        const changed = Object.fromEntries(Object.entries(values).filter(([f, v]) => v !== initialValues[f]))
+        if (saveDraft({ userId, jobId, changed })) {
+          showToast({
+            title: 'Suas alterações foram guardadas',
+            message: 'Depois de entrar, abra este formulário novamente para recuperá-las.',
+            type: 'info',
+          })
+        }
+      }
+      if (isSessionInterrupted(err)) return
       showToast({ title: 'Erro ao salvar', message: err.message || 'Verifique os dados.', type: 'error' })
       submitBtn.disabled = false
       submitBtn.querySelector('span').textContent = isEditing ? 'Salvar Alterações' : 'Criar e Publicar Vaga'
@@ -361,7 +493,5 @@ function escHtml(s) {
 }
 
 function escAttr(s) {
-  return String(s ?? '')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;')
+  return escHtml(s).replace(/'/g, '&#39;')
 }

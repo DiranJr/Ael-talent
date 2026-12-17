@@ -88,6 +88,7 @@ export function renderHeader() {
     })
   }
   window.addEventListener('hashchange', updateActive)
+  window.addEventListener('ael:candidate-session', updateActive)
   updateActive()
 
   return {
@@ -95,6 +96,7 @@ export function renderHeader() {
     cleanup: () => {
       window.removeEventListener('scroll', onScroll)
       window.removeEventListener('hashchange', updateActive)
+      window.removeEventListener('ael:candidate-session', updateActive)
     },
   }
 }

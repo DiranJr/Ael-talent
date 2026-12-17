@@ -2,11 +2,10 @@
  * A&L Talent Admin — Listagem e Gestão de Vagas com Recrutadores
  */
 
-import { adminDeleteJob, adminGetJobs, adminToggleJobStatus, getAdminUser } from '../../api.js'
+import { adminDeleteJob, adminGetJobs, adminToggleJobStatus, getAdminUser, isSessionInterrupted } from '../../api.js'
 import { bindAdminLayoutEvents, renderAdminLayout } from '../../components/AdminLayout.js'
 import { openShareJobModal } from '../../components/ShareJobModal.js'
 import { showToast } from '../../components/Toast.js'
-import { navigate } from '../../router.js'
 
 export async function renderAdminJobs(params, appEl) {
   const currentUser = getAdminUser() || {}
@@ -29,12 +28,18 @@ export async function renderAdminJobs(params, appEl) {
   let jobsData = []
   try {
     const res = await adminGetJobs()
+    if (!appEl.isConnected) return
     jobsData = res.jobs || []
   } catch (err) {
-    if (err.message.includes('401')) {
-      navigate('/admin/login')
-      return
-    }
+    if (isSessionInterrupted(err) || !appEl.isConnected) return
+    appEl.innerHTML = renderAdminLayout(renderJobsError(err), {
+      title: 'Gestão de Vagas',
+      activeRoute: '/admin/jobs',
+      topActionsHtml: topActions,
+    })
+    bindAdminLayoutEvents(appEl)
+    appEl.querySelector('#admin-jobs-retry-btn')?.addEventListener('click', () => renderAdminJobs(params, appEl))
+    return
   }
 
   const myJobsCount = jobsData.filter((j) => j.recruiter_id === currentUser.user_id).length
@@ -61,13 +66,13 @@ export async function renderAdminJobs(params, appEl) {
         <table class="data-table">
           <thead>
             <tr>
-              <th style="min-width: 200px;">Título da Vaga</th>
-              <th style="min-width: 120px;">Departamento</th>
-              <th style="min-width: 140px;">Recrutador(a)</th>
-              <th style="min-width: 120px;">Local</th>
+              <th style="min-width: 160px;">Título da Vaga</th>
+              <th style="min-width: 105px;">Departamento</th>
+              <th style="min-width: 110px;">Recrutador(a)</th>
+              <th style="min-width: 90px;">Local</th>
               <th style="min-width: 75px; text-align: center;">Inscritos</th>
               <th style="min-width: 105px; text-align: center;">Status</th>
-              <th style="min-width: 320px; text-align: right;">Ações</th>
+              <th style="min-width: 210px; padding-left: 0; text-align: right;">Ações</th>
             </tr>
           </thead>
           <tbody id="admin-jobs-tbody">
@@ -86,6 +91,17 @@ export async function renderAdminJobs(params, appEl) {
 
   bindAdminLayoutEvents(appEl)
   bindJobsEvents(appEl, jobsData, currentUser)
+}
+
+function renderJobsError(err) {
+  return `
+    <div class="empty-state" role="alert">
+      <div class="empty-state-icon">⚠️</div>
+      <h3>Não foi possível carregar as vagas</h3>
+      <p>${escHtml(err?.message || 'Tente novamente em alguns instantes.')}</p>
+      <button type="button" class="btn btn-primary" id="admin-jobs-retry-btn" style="margin-top: 1.25rem;">Tentar novamente</button>
+    </div>
+  `
 }
 
 function renderJobsSkeleton() {
@@ -179,11 +195,17 @@ function renderJobsRows(jobs, currentUser) {
         <td style="text-align: center;">
           <span class="status-pill ${statusPillClass}">${statusLabel}</span>
         </td>
-        <td style="text-align: right;">
-          <div style="display: inline-flex; gap: 0.35rem; align-items: center; justify-content: flex-end; flex-wrap: nowrap;">
+        <td style="padding-left: 0; text-align: right;">
+          <div style="display: inline-flex; gap: 0.35rem; align-items: center; justify-content: flex-end; flex-wrap: wrap;">
             <!-- Botão Ver Candidatos -->
             <a href="#/admin/candidates?joborder_id=${job.joborder_id}" class="admin-action-btn primary" title="Ver candidatos inscritos nesta vaga">
               👥 Candidatos
+            </a>
+
+            <!-- Botão Editar -->
+            <a href="#/admin/jobs/${job.joborder_id}/edit" class="admin-action-btn job-edit-btn" title="Editar informações da vaga">
+              <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/><path d="m15 5 4 4"/></svg>
+              <span>Editar</span>
             </a>
 
             <!-- Botão Compartilhar -->
@@ -221,11 +243,7 @@ function renderJobsRows(jobs, currentUser) {
             `
             }
 
-            <!-- Ações Rápidas: Editar e Excluir -->
-            <a href="#/admin/jobs/${job.joborder_id}/edit" class="btn-icon" title="Editar informações da vaga">
-              <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/><path d="m15 5 4 4"/></svg>
-            </a>
-
+            <!-- Ação Rápida: Excluir -->
             ${
               isAdmin
                 ? `
@@ -357,8 +375,9 @@ function bindRowActions(appEl, jobsData = []) {
           message: msg,
           type: 'success',
         })
-        renderAdminJobs({}, appEl)
+        if (appEl.isConnected) renderAdminJobs({}, appEl)
       } catch (err) {
+        if (isSessionInterrupted(err)) return
         showToast({ title: 'Erro', message: err.message, type: 'error' })
         btn.disabled = false
         btn.style.opacity = '1'
@@ -380,8 +399,9 @@ function bindRowActions(appEl, jobsData = []) {
         try {
           await adminDeleteJob(id)
           showToast({ title: 'Vaga excluída', message: 'A vaga foi removida do sistema.', type: 'success' })
-          renderAdminJobs({}, appEl)
+          if (appEl.isConnected) renderAdminJobs({}, appEl)
         } catch (err) {
+          if (isSessionInterrupted(err)) return
           showToast({ title: 'Erro ao excluir', message: err.message, type: 'error' })
           btn.disabled = false
           btn.style.opacity = '1'

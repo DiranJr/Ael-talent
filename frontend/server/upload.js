@@ -215,6 +215,9 @@ export const upload = multer({
   limits: {
     fileSize: MAX_FILE_SIZE,
     files: 1,
+    // Os formulários usam menos de 40 campos; o maior é o JSON de experiências
+    fields: 100,
+    fieldSize: 256 * 1024,
   },
 })
 

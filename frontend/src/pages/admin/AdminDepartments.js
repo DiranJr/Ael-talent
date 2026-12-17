@@ -2,10 +2,9 @@
  * A&L Talent Admin — Gestão de Departamentos da Empresa
  */
 
-import { adminCreateDepartment, adminDeleteDepartment, adminGetDepartments } from '../../api.js'
-import { bindAdminLayoutEvents, renderAdminLayout } from '../../components/AdminLayout.js'
+import { adminCreateDepartment, adminDeleteDepartment, adminGetDepartments, isSessionInterrupted } from '../../api.js'
+import { bindAdminLayoutEvents, renderAdminLayout, renderAdminLoadError } from '../../components/AdminLayout.js'
 import { showToast } from '../../components/Toast.js'
-import { navigate } from '../../router.js'
 
 export async function renderAdminDepartments(params, appEl) {
   // Renderiza Skeleton imediato
@@ -20,11 +19,15 @@ export async function renderAdminDepartments(params, appEl) {
     const res = await adminGetDepartments()
     departments = res.departments || []
   } catch (err) {
-    if (err.message.includes('401')) {
-      navigate('/admin/login')
-      return
-    }
+    if (!appEl.isConnected || isSessionInterrupted(err)) return
+    renderAdminLoadError(appEl, err, {
+      title: 'Departamentos da Empresa',
+      activeRoute: '/admin/departments',
+      onRetry: () => renderAdminDepartments(params, appEl),
+    })
+    return
   }
+  if (!appEl.isConnected) return
 
   const content = `
     <div style="display: grid; grid-template-columns: 1.4fr 1fr; gap: 1.5rem; align-items: start;">
@@ -169,6 +172,7 @@ function bindDeptEvents(appEl, initialDepts) {
   async function reload() {
     try {
       const res = await adminGetDepartments()
+      if (!appEl.isConnected) return
       document.getElementById('admin-dept-tbody').innerHTML = renderDeptRows(res.departments || [])
       bindDeleteEvents()
     } catch (err) {

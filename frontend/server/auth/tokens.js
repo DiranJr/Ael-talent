@@ -62,12 +62,32 @@ export function verifyCandidateToken(token) {
   }
 }
 
+// Tokens do RH encerrados por logout, até expirarem naturalmente. Guarda só o
+// hash do token. Fica em memória (a API roda em processo único): um reinício
+// esvazia a lista, e o token volta a depender da expiração de 24h.
+const revokedAdminTokens = new Map()
+
+const hashToken = (token) => crypto.createHash('sha256').update(token).digest('hex')
+
+/**
+ * Revoga um token do RH (logout). Espera um token já validado por verifyAdminToken.
+ */
+export function revokeAdminToken(token, exp) {
+  const now = Date.now()
+  for (const [hash, expiresAt] of revokedAdminTokens) {
+    if (expiresAt < now) revokedAdminTokens.delete(hash)
+  }
+  revokedAdminTokens.set(hashToken(token), exp)
+}
+
 /**
  * Emite token assinado para o RH / Admin
  */
 export function signAdminToken(payload) {
   const tokenData = {
     ...payload,
+    // Identificador único: dois logins no mesmo milissegundo geram tokens distintos
+    jti: crypto.randomUUID(),
     exp: Date.now() + ADMIN_EXP_MS,
   }
   const data = Buffer.from(JSON.stringify(tokenData)).toString('base64url')
@@ -95,6 +115,7 @@ export function verifyAdminToken(token) {
     if (!payload || typeof payload !== 'object') return null
     if (!payload.exp || typeof payload.exp !== 'number' || Date.now() > payload.exp) return null
     if (!payload.user_id) return null
+    if (revokedAdminTokens.has(hashToken(token))) return null
     return payload
   } catch {
     return null

@@ -7,12 +7,12 @@ import {
   adminGetJobs,
   adminUpdateCandidateStatus,
   getAdminUser,
+  isSessionInterrupted,
   openAdminAttachment,
 } from '../../api.js'
-import { bindAdminLayoutEvents, renderAdminLayout } from '../../components/AdminLayout.js'
+import { bindAdminLayoutEvents, renderAdminLayout, renderAdminLoadError } from '../../components/AdminLayout.js'
 import { bindCandidateDetailModalEvents, renderCandidateDetailModal } from '../../components/CandidateDetailModal.js'
 import { showToast } from '../../components/Toast.js'
-import { navigate } from '../../router.js'
 
 const STATUS_OPTIONS = [
   { value: '', label: 'Todos os Status' },
@@ -45,11 +45,15 @@ export async function renderAdminCandidates(params, appEl) {
     candidates = candRes.candidates || []
     jobs = jobsRes.jobs || []
   } catch (err) {
-    if (err.message.includes('401')) {
-      navigate('/admin/login')
-      return
-    }
+    if (!appEl.isConnected || isSessionInterrupted(err)) return
+    renderAdminLoadError(appEl, err, {
+      title: 'Triagem de Candidatos',
+      activeRoute: '/admin/candidates',
+      onRetry: () => renderAdminCandidates(params, appEl),
+    })
+    return
   }
+  if (!appEl.isConnected) return
 
   const content = `
     <!-- BARRA DE FILTROS -->

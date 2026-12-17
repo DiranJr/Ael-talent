@@ -6,6 +6,117 @@ import { getDb } from '../db.js'
 import { sendError, sendSuccess } from '../helpers.js'
 import { logger } from '../logger.js'
 
+// Status aceitos em joborder.status: os do OpenCATS + 'Active-Share' (publicada no portal)
+const VALID_JOB_STATUSES = new Set([
+  'Active-Share',
+  'Active',
+  'On Hold',
+  'Full',
+  'Closed',
+  'Canceled',
+  'Upcoming',
+  'Lead',
+])
+
+// Limites das colunas de joborder: varchar em caracteres, text em bytes
+const JOB_VARCHAR_LIMITS = {
+  title: { label: 'Título da vaga', max: 64 },
+  type: { label: 'Regime de contratação', max: 64 },
+  city: { label: 'Cidade', max: 64 },
+  state: { label: 'UF', max: 64 },
+}
+const JOB_TEXT_LABELS = { description: 'Descrição da vaga', notes: 'Observações internas' }
+const MAX_TEXT_BYTES = 65535
+const MAX_OPENINGS = 9999
+
+/** Erro de regra de negócio que já carrega o status HTTP da resposta */
+class JobRequestError extends Error {
+  constructor(message, status) {
+    super(message)
+    this.status = status
+  }
+}
+
+function parseJobId(value) {
+  const id = /^\d+$/.test(String(value)) ? Number(value) : 0
+  return Number.isSafeInteger(id) && id > 0 ? id : null
+}
+
+/**
+ * Mesma regra da listagem: administradores (>= 400) acessam qualquer vaga;
+ * recrutadores, apenas as próprias ou as sem recrutador designado.
+ */
+function canAccessJob(user, job) {
+  if ((user?.access_level || 0) >= 400) return true
+  return !job.recruiter || job.recruiter === user?.user_id
+}
+
+/** Valida os campos de texto presentes no corpo. Retorna a mensagem de erro ou null. */
+function validateJobTexts(body) {
+  for (const field of [...Object.keys(JOB_VARCHAR_LIMITS), ...Object.keys(JOB_TEXT_LABELS)]) {
+    const value = body[field]
+    if (value === undefined || value === null) continue
+    const limit = JOB_VARCHAR_LIMITS[field]
+    const label = limit?.label || JOB_TEXT_LABELS[field]
+    if (typeof value !== 'string') return `${label}: valor inválido.`
+    if (limit && [...value.trim()].length > limit.max) return `${label} deve ter no máximo ${limit.max} caracteres.`
+    if (!limit && Buffer.byteLength(value.trim()) > MAX_TEXT_BYTES) return `${label}: texto longo demais.`
+  }
+  return null
+}
+
+/** Converte um ID opcional do corpo: vazio vira null; inválido gera erro 400 */
+function parseOptionalId(value, label) {
+  if (value === null || value === '' || value === 0 || value === '0') return null
+  const id = parseJobId(value)
+  if (!id) throw new JobRequestError(`${label} inválido(a).`, 400)
+  return id
+}
+
+/** Resolve status/public somente quando o corpo os informa; caso contrário devolve {} (preserva os atuais) */
+function resolvePublication({ is_public: isPublic, status }) {
+  if (isPublic !== undefined && ![true, false, 1, 0].includes(isPublic)) {
+    throw new JobRequestError('Informe is_public como verdadeiro ou falso.', 400)
+  }
+  if (status !== undefined && !VALID_JOB_STATUSES.has(status)) {
+    throw new JobRequestError('Status de vaga inválido.', 400)
+  }
+
+  if (isPublic) return { status: 'Active-Share', public: 1 }
+  if (isPublic !== undefined) {
+    // O portal exibe toda vaga 'Active-Share': não pode ser o status de uma vaga não publicada
+    if (status === 'Active-Share') {
+      throw new JobRequestError('Uma vaga não publicada não pode ter o status Active-Share.', 400)
+    }
+    return { status: status || 'On Hold', public: 0 }
+  }
+  if (status !== undefined) return { status, public: status === 'Active-Share' ? 1 : 0 }
+  return {}
+}
+
+/**
+ * Busca a vaga com bloqueio de linha e aplica existência (404) e escopo (403).
+ * Deve ser chamada dentro de uma transação.
+ */
+async function lockJobForUser(conn, id, user) {
+  const [rows] = await conn.execute(
+    `
+    SELECT
+      title, description, notes, type, status, public, city, state,
+      company_department_id, recruiter, openings, openings_available
+    FROM joborder
+    WHERE joborder_id = ?
+    FOR UPDATE
+  `,
+    [id]
+  )
+  if (!rows.length) throw new JobRequestError('Vaga não encontrada.', 404)
+  if (!canAccessJob(user, rows[0])) {
+    throw new JobRequestError('Você não tem permissão para acessar esta vaga.', 403)
+  }
+  return rows[0]
+}
+
 /**
  * GET /api/admin/jobs
  * Lista todas as vagas com contadores de candidatos, status detalhado e recrutador responsável
@@ -84,6 +195,63 @@ export async function adminGetJobsHandler(req, res) {
 }
 
 /**
+ * GET /api/admin/jobs/:id
+ * Detalhe completo da vaga para o formulário de edição (qualquer status)
+ */
+export async function adminGetJobHandler(req, res) {
+  try {
+    const id = parseJobId(req.params.id)
+    if (!id) {
+      return sendError(res, 'ID de vaga inválido.', 400)
+    }
+
+    const db = await getDb()
+    const [rows] = await db.execute(
+      `
+      SELECT
+        jo.joborder_id,
+        jo.title,
+        jo.description,
+        jo.notes,
+        jo.type,
+        jo.status,
+        jo.public,
+        jo.city,
+        jo.state,
+        jo.openings,
+        jo.openings_available,
+        jo.recruiter,
+        jo.recruiter AS recruiter_id,
+        COALESCE(CONCAT(u.first_name, ' ', u.last_name), 'Não atribuído') AS recruiter_name,
+        jo.date_created,
+        jo.date_modified,
+        jo.company_department_id,
+        COALESCE(cd.name, '') AS department_name
+      FROM joborder jo
+      LEFT JOIN company_department cd ON jo.company_department_id = cd.company_department_id
+      LEFT JOIN user u ON jo.recruiter = u.user_id
+      WHERE jo.joborder_id = ?
+      LIMIT 1
+    `,
+      [id]
+    )
+
+    if (!rows.length) {
+      return sendError(res, 'Vaga não encontrada.', 404)
+    }
+    const { recruiter, ...job } = rows[0]
+    if (!canAccessJob(req.adminUser, { recruiter })) {
+      return sendError(res, 'Você não tem permissão para acessar esta vaga.', 403)
+    }
+
+    return res.json({ success: true, job })
+  } catch (err) {
+    console.error('[/api/admin/jobs/:id:GET] Erro:', err.message)
+    return sendError(res, 'Erro ao buscar a vaga.', 500)
+  }
+}
+
+/**
  * POST /api/admin/jobs
  * Cria nova vaga pelo painel do RH
  */
@@ -103,6 +271,10 @@ export async function adminCreateJobHandler(req, res) {
       status = 'Active-Share',
     } = req.body
 
+    const textError = validateJobTexts(req.body)
+    if (textError) {
+      return sendError(res, textError, 400)
+    }
     if (!title?.trim()) {
       return sendError(res, 'Título da vaga é obrigatório.', 400)
     }
@@ -181,93 +353,116 @@ export async function adminCreateJobHandler(req, res) {
 
 /**
  * PUT /api/admin/jobs/:id
- * Atualiza vaga existente
+ * Atualiza vaga existente. Campos ausentes do corpo são preservados — inclusive
+ * status/publicação, que só mudam quando is_public ou status são enviados.
  */
 export async function adminUpdateJobHandler(req, res) {
+  let conn
   try {
-    const id = parseInt(req.params.id)
-    if (!id || isNaN(id)) {
+    const id = parseJobId(req.params.id)
+    if (!id) {
       return sendError(res, 'ID de vaga inválido.', 400)
     }
 
-    const {
-      title,
-      description,
-      notes,
-      type = 'Full Time',
-      city,
-      state,
-      department_id,
-      recruiter_id,
-      openings = 1,
-      is_public = true,
-      status,
-    } = req.body
+    const body = req.body || {}
+    const user = req.adminUser || {}
 
-    if (!title?.trim()) {
+    const textError = validateJobTexts(body)
+    if (textError) {
+      return sendError(res, textError, 400)
+    }
+    if (!body.title?.trim()) {
       return sendError(res, 'Título da vaga é obrigatório.', 400)
     }
-
-    const db = await getDb()
-
-    const finalStatus = is_public ? 'Active-Share' : status || 'Active'
-    const finalPublic = is_public ? 1 : 0
-    const finalOpenings = parseInt(openings) || 1
-    const deptId = department_id ? parseInt(department_id) : null
-    const recruiterId = recruiter_id ? parseInt(recruiter_id, 10) : null
-
-    const updateFields = [
-      'title = ?',
-      'description = ?',
-      'notes = ?',
-      'type = ?',
-      'status = ?',
-      'public = ?',
-      'city = ?',
-      'state = ?',
-      'company_department_id = ?',
-      'openings = ?',
-      'date_modified = NOW()',
-    ]
-
-    const updateParams = [
-      title.trim(),
-      description?.trim() || '',
-      notes?.trim() || '',
-      type,
-      finalStatus,
-      finalPublic,
-      city?.trim() || '',
-      state?.trim() || '',
-      deptId,
-      finalOpenings,
-    ]
-
-    if (recruiterId) {
-      updateFields.splice(9, 0, 'recruiter = ?')
-      updateParams.splice(9, 0, recruiterId)
+    if (body.type !== undefined && !body.type?.trim()) {
+      return sendError(res, 'Regime de contratação inválido.', 400)
     }
 
-    updateParams.push(id)
+    // Valores desejados: somente os campos presentes no corpo
+    const next = { ...resolvePublication(body) }
+    for (const field of ['title', 'description', 'notes', 'type', 'city', 'state']) {
+      if (body[field] !== undefined) next[field] = body[field]?.trim() || ''
+    }
+    if (body.openings !== undefined) {
+      const openings = typeof body.openings === 'string' ? parseJobId(body.openings.trim()) : body.openings
+      if (!Number.isInteger(openings) || openings < 1 || openings > MAX_OPENINGS) {
+        return sendError(res, `Número de vagas deve ser um inteiro entre 1 e ${MAX_OPENINGS}.`, 400)
+      }
+      next.openings = openings
+    }
+    if (body.department_id !== undefined) {
+      next.company_department_id = parseOptionalId(body.department_id, 'Departamento')
+    }
+    // Recrutador vazio mantém o atual: perfis sem acesso à lista de usuários não o enviam preenchido
+    const recruiterId = body.recruiter_id === undefined ? null : parseOptionalId(body.recruiter_id, 'Recrutador')
+    if (recruiterId) next.recruiter = recruiterId
 
-    await db.execute(
-      `
-      UPDATE joborder SET
-        ${updateFields.join(', ')}
-      WHERE joborder_id = ?
-    `,
-      updateParams
+    const db = await getDb()
+    conn = await db.getConnection()
+    await conn.beginTransaction()
+
+    const job = await lockJobForUser(conn, id, user)
+    const changedFields = Object.keys(next).filter((field) => next[field] !== job[field])
+
+    if (changedFields.includes('company_department_id') && next.company_department_id) {
+      const [departments] = await conn.execute(
+        'SELECT company_department_id FROM company_department WHERE company_department_id = ?',
+        [next.company_department_id]
+      )
+      if (!departments.length) throw new JobRequestError('Departamento não encontrado.', 400)
+    }
+
+    if (changedFields.includes('recruiter')) {
+      if ((user.access_level || 0) < 400 && next.recruiter !== user.user_id) {
+        throw new JobRequestError('Apenas Administradores do RH podem transferir a vaga para outro recrutador.', 403)
+      }
+      const [recruiters] = await conn.execute('SELECT user_id FROM user WHERE user_id = ? AND is_active = 1', [
+        next.recruiter,
+      ])
+      if (!recruiters.length) throw new JobRequestError('Recrutador não encontrado ou inativo.', 400)
+    }
+
+    const updates = Object.fromEntries(changedFields.map((field) => [field, next[field]]))
+    if (changedFields.includes('openings')) {
+      // As posições ainda abertas acompanham a variação do total, preservando as já preenchidas
+      const available = job.openings_available ?? job.openings ?? 0
+      updates.openings_available = Math.max(0, available + next.openings - (job.openings ?? 0))
+    }
+
+    const columns = Object.keys(updates)
+    await conn.execute(
+      `UPDATE joborder SET ${[...columns.map((column) => `${column} = ?`), 'date_modified = NOW()'].join(', ')} WHERE joborder_id = ?`,
+      [...Object.values(updates), id]
     )
+    await conn.commit()
+
+    const finalStatus = next.status ?? job.status
+    const finalPublic = next.public ?? job.public
 
     logger.info('AUDIT: vaga editada', {
       requestId: req.id,
-      extra: { action: 'job.update', joborder_id: id, title: title.trim(), by_user_id: req.adminUser?.user_id },
+      extra: {
+        action: 'job.update',
+        joborder_id: id,
+        changed_fields: changedFields,
+        status_from: job.status,
+        status_to: finalStatus,
+        by_user_id: user.user_id,
+      },
     })
 
-    return sendSuccess(res, {}, 'Vaga atualizada com sucesso!')
+    return sendSuccess(
+      res,
+      { joborder_id: id, status: finalStatus, public: finalPublic },
+      'Vaga atualizada com sucesso!'
+    )
   } catch (err) {
+    if (conn) await conn.rollback().catch(() => {})
+    if (err instanceof JobRequestError) return sendError(res, err.message, err.status)
     console.error('[/api/admin/jobs/:id:PUT] Erro:', err.message)
     return sendError(res, 'Erro ao atualizar vaga.', 500)
+  } finally {
+    if (conn) conn.release()
   }
 }
 
@@ -276,15 +471,14 @@ export async function adminUpdateJobHandler(req, res) {
  * Altera status rápido da vaga (Publicar, Pausar, Encerrar)
  */
 export async function adminToggleJobStatusHandler(req, res) {
+  let conn
   try {
-    const id = parseInt(req.params.id)
-    const { action } = req.body
+    const id = parseJobId(req.params.id)
+    const { action } = req.body || {}
 
-    if (!id || isNaN(id)) {
+    if (!id) {
       return sendError(res, 'ID de vaga inválido.', 400)
     }
-
-    const db = await getDb()
 
     let newStatus = 'Active-Share'
     let newPublic = 1
@@ -302,7 +496,13 @@ export async function adminToggleJobStatusHandler(req, res) {
       return sendError(res, 'Ação inválida. Use: publish, pause, close, reopen.', 400)
     }
 
-    await db.execute(
+    const db = await getDb()
+    conn = await db.getConnection()
+    await conn.beginTransaction()
+
+    const job = await lockJobForUser(conn, id, req.adminUser)
+
+    await conn.execute(
       `
       UPDATE joborder SET
         status = ?,
@@ -312,13 +512,15 @@ export async function adminToggleJobStatusHandler(req, res) {
     `,
       [newStatus, newPublic, id]
     )
+    await conn.commit()
 
     logger.info('AUDIT: status de vaga alterado', {
       requestId: req.id,
       extra: {
         action: 'job.status_change',
         joborder_id: id,
-        new_status: newStatus,
+        status_from: job.status,
+        status_to: newStatus,
         by_user_id: req.adminUser?.user_id,
       },
     })
@@ -329,8 +531,12 @@ export async function adminToggleJobStatusHandler(req, res) {
       `Vaga ${newStatus === 'Active-Share' ? 'publicada' : newStatus === 'On Hold' ? 'pausada' : 'encerrada'} com sucesso!`
     )
   } catch (err) {
+    if (conn) await conn.rollback().catch(() => {})
+    if (err instanceof JobRequestError) return sendError(res, err.message, err.status)
     console.error('[/api/admin/jobs/:id/status:PATCH] Erro:', err.message)
     return sendError(res, 'Erro ao alterar status da vaga.', 500)
+  } finally {
+    if (conn) conn.release()
   }
 }
 

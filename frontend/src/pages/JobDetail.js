@@ -16,6 +16,7 @@ export async function renderJobDetail({ id }, appEl) {
       getJob(id),
       token ? candidateGetMe().catch(() => null) : Promise.resolve(null),
     ])
+    if (!appEl.isConnected) return
     job = data.job || data
     if (meRes?.success && meRes.candidate) {
       candidateData = meRes.candidate
@@ -286,7 +287,8 @@ export async function renderJobDetail({ id }, appEl) {
       payload.append('phone', candidateData.phone || '')
       payload.append('city', candidateData.city || '')
       payload.append('state', candidateData.state || 'PA')
-      payload.append('interest_area', job.department || candidateData.interest_area || 'Geral')
+      // Mantém as áreas salvas; o departamento da vaga só entra se não houver nenhuma
+      payload.append('interest_area', candidateData.interest_area || job.department || 'Geral')
       payload.append('desired_role', job.title || candidateData.desired_role || '')
       payload.append('job_id', id)
       payload.append('educations', JSON.stringify(candidateData.educations || []))

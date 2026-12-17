@@ -40,11 +40,16 @@ export const passwordResetLimiter = rateLimit({
 
 /**
  * Limitador para login administrativo do RH
- * Em produção: 10 requisições a cada 15 minutos por IP
+ * Em produção: 10 tentativas MALSUCEDIDAS a cada 15 minutos por IP
  * Em desenvolvimento: 500 requisições
+ *
+ * Logins bem-sucedidos não consomem a cota: a equipe de RH compartilha o mesmo
+ * IP de saída do escritório e ciclos normais de logout/login bloqueavam todos.
+ * A proteção contra força bruta (senhas erradas) permanece igual.
  */
 export const adminAuthLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
+  skipSuccessfulRequests: true,
   max: process.env.NODE_ENV === 'production' ? 10 : 500,
   standardHeaders: true,
   legacyHeaders: false,

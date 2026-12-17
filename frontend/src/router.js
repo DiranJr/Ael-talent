@@ -6,13 +6,35 @@ const routes = {}
 const moduleCache = new Map()
 let currentCleanup = null
 let progressBarEl = null
+let navigationId = 0
+let renderCurrentRoute = null
+let routeGuard = null
 
 export function route(path, handlerOrLoader) {
   routes[path] = handlerOrLoader
 }
 
 export function navigate(path) {
+  // Atribuir o mesmo hash não dispara "hashchange": sem isto, navegar para a
+  // rota em que já se está não renderizaria nada.
+  if (window.location.hash.slice(1) === path) {
+    renderCurrentRoute?.()
+    return
+  }
   window.location.hash = path
+}
+
+/** Renderiza novamente a rota atual (recuperação de erro, troca de sessão) */
+export function reloadRoute() {
+  return renderCurrentRoute?.()
+}
+
+/**
+ * Registra a guarda executada antes de carregar qualquer rota. Recebe o path e
+ * devolve o path de destino quando a rota não puder ser exibida (ou null).
+ */
+export function setRouteGuard(guard) {
+  routeGuard = guard
 }
 
 export function getCurrentPath() {
@@ -91,66 +113,107 @@ function hideProgressBar() {
   }
 }
 
+async function resolveHandler(handlerOrLoader) {
+  const cached = moduleCache.get(handlerOrLoader)
+  if (cached) return cached
+  if (typeof handlerOrLoader !== 'function') return handlerOrLoader
+
+  // Só exibe barra de progresso se o módulo demorar mais de 150ms
+  const timeoutId = setTimeout(showProgressBar, 150)
+  try {
+    const resolved = await handlerOrLoader()
+    const handler = typeof resolved === 'function' ? resolved : resolved.default || resolved
+    moduleCache.set(handlerOrLoader, handler)
+    return handler
+  } finally {
+    clearTimeout(timeoutId)
+    hideProgressBar()
+  }
+}
+
 export function initRouter(appEl) {
   async function render() {
+    const id = ++navigationId
+    const isCurrent = () => id === navigationId
     const rawHash = window.location.hash.slice(1) || '/'
-    const matched = matchRoute(rawHash)
+
+    const redirect = routeGuard?.(rawHash.split('?')[0])
+    if (redirect) {
+      navigate(redirect)
+      return
+    }
 
     if (currentCleanup) {
       currentCleanup()
       currentCleanup = null
     }
 
-    if (!matched) {
-      appEl.innerHTML = notFoundPage()
-      return
-    }
-
-    // Scroll ao topo suave
-    window.scrollTo({ top: 0, behavior: 'instant' })
-
-    // Se o handler for uma função que carrega módulo dinamicamente, resolve com timeout para feedback
-    let handler = matched.handlerOrLoader
-    let isLoader = false
-
-    if (typeof handler === 'function') {
-      // Verifica se é loader assíncrono (dynamic import)
-      // Se já estiver em cache, usa diretamente
-      const cached = moduleCache.get(matched.handlerOrLoader)
-      if (cached) {
-        handler = cached
-      } else {
-        // Tenta resolver caso seja função de dynamic import () => import(...)
-        const candidate = handler()
-        if (candidate && typeof candidate.then === 'function') {
-          isLoader = true
-          const timeoutId = setTimeout(() => {
-            showProgressBar()
-          }, 150) // Só exibe barra de progresso se demorar mais de 150ms
-
-          try {
-            const resolved = await candidate
-            handler = typeof resolved === 'function' ? resolved : resolved.default || resolved
-            moduleCache.set(matched.handlerOrLoader, handler)
-          } finally {
-            clearTimeout(timeoutId)
-            hideProgressBar()
-          }
-        }
-      }
-    }
+    // Cada navegação recebe um container próprio. Uma tela anterior que termine
+    // de carregar depois (ex.: requisição pendente no logout) escreve em um
+    // elemento já descartado, e não por cima da tela atual.
+    const viewEl = document.createElement('div')
+    viewEl.className = 'route-view'
 
     try {
-      const result = await handler(matched.params, appEl)
-      if (typeof result === 'function') currentCleanup = result
+      const matched = matchRoute(rawHash)
+      if (!matched) {
+        viewEl.innerHTML = notFoundPage()
+        mountView(appEl, viewEl)
+        return
+      }
+
+      const handler = await resolveHandler(matched.handlerOrLoader)
+      if (!isCurrent()) return
+
+      viewEl.innerHTML = loadingPage()
+      mountView(appEl, viewEl)
+      window.scrollTo({ top: 0, behavior: 'instant' })
+
+      const result = await handler(matched.params, viewEl)
+      if (typeof result === 'function') {
+        if (isCurrent()) currentCleanup = result
+        else result()
+      }
     } catch (err) {
+      // Falha de uma tela que o usuário já deixou não interessa à tela atual
+      if (!isCurrent()) return
       console.error('Route error:', err)
-      appEl.innerHTML = errorPage(err.message)
+      showErrorPage(appEl, viewEl, err)
     }
   }
 
+  renderCurrentRoute = render
   window.addEventListener('hashchange', render)
   render()
+}
+
+// Sem replaceChildren: celulares com navegador antigo não têm esse método
+function mountView(appEl, viewEl) {
+  appEl.innerHTML = ''
+  appEl.appendChild(viewEl)
+}
+
+function showErrorPage(appEl, viewEl, err) {
+  // Módulo da tela não carregou: rede instável ou versão nova publicada com a aba aberta
+  const isModuleError = /dynamically imported module|module script|Importing a module/i.test(err?.message || '')
+  viewEl.innerHTML = errorPage(
+    isModuleError
+      ? 'Não foi possível carregar esta tela. Verifique sua conexão e tente novamente. Se o problema continuar, atualize a página para obter a versão mais recente do sistema.'
+      : 'Ocorreu um erro inesperado ao exibir esta tela. Tente novamente.',
+    isModuleError
+  )
+  viewEl.querySelector('[data-route-retry]')?.addEventListener('click', () => renderCurrentRoute())
+  viewEl.querySelector('[data-route-refresh]')?.addEventListener('click', () => window.location.reload())
+  mountView(appEl, viewEl)
+}
+
+function loadingPage() {
+  return `
+    <div class="route-loading" role="status" aria-live="polite">
+      <span class="route-loading-spinner" aria-hidden="true"></span>
+      <span>Carregando...</span>
+    </div>
+  `
 }
 
 function notFoundPage() {
@@ -170,15 +233,19 @@ function notFoundPage() {
   `
 }
 
-function errorPage(message) {
+function errorPage(message, canRefresh) {
   return `
     <div class="section">
       <div class="container">
-        <div class="empty-state">
+        <div class="empty-state" role="alert">
           <div class="empty-state-icon">⚠️</div>
           <h3>Erro ao carregar página</h3>
-          <p>${escHtml(message || 'Ocorreu um erro inesperado.')}</p>
-          <a href="#/" class="btn btn-primary">Voltar ao início</a>
+          <p>${escHtml(message)}</p>
+          <div style="display: flex; gap: 0.75rem; justify-content: center; flex-wrap: wrap;">
+            <button type="button" class="btn btn-primary" data-route-retry>Tentar novamente</button>
+            ${canRefresh ? '<button type="button" class="btn btn-outline" data-route-refresh>Atualizar página</button>' : ''}
+            <a href="#/" class="btn btn-outline">Voltar ao início</a>
+          </div>
         </div>
       </div>
     </div>

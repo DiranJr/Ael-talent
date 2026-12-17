@@ -2,11 +2,10 @@
  * A&L Talent Admin — Dashboard Principal do RH
  */
 
-import { adminGetStats, openAdminAttachment } from '../../api.js'
-import { bindAdminLayoutEvents, renderAdminLayout } from '../../components/AdminLayout.js'
+import { adminGetStats, isSessionInterrupted, openAdminAttachment } from '../../api.js'
+import { bindAdminLayoutEvents, renderAdminLayout, renderAdminLoadError } from '../../components/AdminLayout.js'
 import { bindCandidateDetailModalEvents, renderCandidateDetailModal } from '../../components/CandidateDetailModal.js'
 import { showToast } from '../../components/Toast.js'
-import { navigate } from '../../router.js'
 
 export async function renderAdminDashboard(params, appEl) {
   const topActions = `
@@ -28,11 +27,15 @@ export async function renderAdminDashboard(params, appEl) {
   try {
     statsData = await adminGetStats()
   } catch (err) {
-    if (err.message.includes('401')) {
-      navigate('/admin/login')
-      return
-    }
+    if (!appEl.isConnected || isSessionInterrupted(err)) return
+    renderAdminLoadError(appEl, err, {
+      title: 'Painel de Recrutamento',
+      activeRoute: '/admin',
+      onRetry: () => renderAdminDashboard(params, appEl),
+    })
+    return
   }
+  if (!appEl.isConnected) return
 
   const metrics = statsData?.metrics || { activeJobs: 0, totalJobs: 0, totalCandidates: 0, recentApplications: 0 }
   const latestApps = statsData?.latestApplications || []

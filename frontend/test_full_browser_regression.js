@@ -210,7 +210,7 @@ async function runBrowserRegression() {
     const step2Active = await page.locator('#tp-interest-area').isVisible()
     record('Cadastro Candidato', 'Avanço para Etapa 2 (Área de Interesse)', true, step2Active, step2Active ? 'PASS' : 'FAIL')
     if (step2Active) {
-      await page.selectOption('#tp-interest-area', { index: 1 })
+      await page.locator('#tp-interest-area input[type="checkbox"]').first().check()
       await page.fill('#tp-desired-role', 'Engenheiro de Operações')
       await page.click('#next-step-btn')
       await page.waitForTimeout(800)

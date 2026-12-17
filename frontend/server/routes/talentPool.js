@@ -5,6 +5,14 @@
  */
 
 import express from 'express'
+import {
+  categoryKey,
+  MAX_ITEM_LENGTH,
+  MAX_LIST_ITEMS,
+  parseCnh,
+  parseList,
+  serializeList,
+} from '../../src/utils/categories.js'
 import { candidateAuth } from '../auth/candidateAuth.js'
 import { dummyPasswordVerify, hashPassword, validatePasswordPolicy, verifyPassword } from '../auth/password.js'
 import { authLimiter, emailCooldownLimiter, passwordResetLimiter, registrationLimiter } from '../auth/rateLimit.js'
@@ -25,8 +33,33 @@ import {
 } from '../helpers.js'
 import { upload, validateUploadedFile } from '../upload.js'
 import { adminAuth } from './admin.js'
+import { getInterestAreas } from './jobs.js'
 
 const router = express.Router()
+
+// Helper: normaliza campo de múltipla escolha recebido como texto ("A; B") ou chave repetida.
+// Retorna { items } — lista vazia quando o campo não foi enviado — ou { error } em PT-BR.
+function readMultiValueField(value, label) {
+  const parts = value === undefined || value === null ? [] : [value].flat()
+  if (parts.some((part) => typeof part !== 'string')) {
+    return { error: `Formato inválido para o campo ${label}.` }
+  }
+
+  // Barra textos gigantes antes de processá-los (o processamento bloquearia a API inteira)
+  const rawLength = parts.reduce((total, part) => total + part.length, 0)
+  if (parts.length > MAX_LIST_ITEMS || rawLength > MAX_LIST_ITEMS * (MAX_ITEM_LENGTH + 2)) {
+    return { error: `O campo ${label} excede o tamanho permitido.` }
+  }
+
+  const items = parseList(parts)
+  if (items.length > MAX_LIST_ITEMS) {
+    return { error: `Selecione no máximo ${MAX_LIST_ITEMS} opções em ${label}.` }
+  }
+  if (items.some((item) => item.length > MAX_ITEM_LENGTH)) {
+    return { error: `Cada opção de ${label} deve ter no máximo ${MAX_ITEM_LENGTH} caracteres.` }
+  }
+  return { items }
+}
 
 // Helper: formata objeto completo do candidato para resposta
 async function getFormattedCandidate(db, candidateId) {
@@ -589,10 +622,8 @@ router.post(
         city,
         state,
         linkedin,
-        interest_area,
         desired_role,
         travel_availability,
-        driver_license,
         can_relocate,
         desired_pay,
         experience_years,
@@ -668,6 +699,20 @@ router.post(
         return sendError(res, 'E-mail inválido.', 400)
       }
 
+      // Categorias de múltipla escolha (áreas de interesse e CNH)
+      const areasField = readMultiValueField(req.body.interest_area, 'Áreas de Interesse')
+      const cnhField = readMultiValueField(req.body.driver_license, 'CNH')
+      if (areasField.error || cnhField.error) {
+        await conn.rollback()
+        return sendError(res, areasField.error || cnhField.error, 400)
+      }
+      if (req.body.interest_area !== undefined && !areasField.items.length) {
+        await conn.rollback()
+        return sendError(res, 'Selecione pelo menos uma área de interesse.', 400)
+      }
+      const interestArea = serializeList(areasField.items)
+      const driverLicense = serializeList(parseCnh(cnhField.items))
+
       const cleanPhone = phone.trim()
       const cleanFirst = first_name.trim()
       const cleanLast = last_name.trim()
@@ -714,10 +759,10 @@ router.post(
           phone_cell = ?,
           city = ?,
           state = ?,
-          web_site = ?,
+          web_site = IF(?, ?, web_site),
           current_employer = COALESCE(NULLIF(?, ''), current_employer),
           desired_pay = COALESCE(NULLIF(?, ''), desired_pay),
-          can_relocate = ?,
+          can_relocate = IF(?, ?, can_relocate),
           notes = COALESCE(NULLIF(?, ''), notes),
           key_skills = COALESCE(NULLIF(?, ''), key_skills),
           date_modified = NOW()
@@ -728,9 +773,12 @@ router.post(
             cleanPhone,
             city?.trim() || null,
             state?.trim()?.toUpperCase() || null,
+            // Campos ausentes na requisição (ex.: candidatura em 1 clique) preservam o valor salvo
+            linkedin !== undefined ? 1 : 0,
             linkedin?.trim() || null,
             mainEmployer.trim(),
             desired_pay?.trim() || '',
+            can_relocate !== undefined ? 1 : 0,
             can_relocate === '1' || can_relocate === true || can_relocate === 'true' ? 1 : 0,
             notes?.trim() || '',
             Array.isArray(key_skills) ? key_skills.join(', ') : key_skills?.trim() || '',
@@ -767,10 +815,10 @@ router.post(
       // 2. EXTRA FIELDS
       const primaryEducation = educationsList[0] || {}
       const extraFieldsMap = {
-        'Area de Interesse': interest_area?.trim() || null,
+        'Area de Interesse': interestArea || null,
         'Cargo Desejado': desired_role?.trim() || null,
         'Disponibilidade para Viagens': travel_availability?.trim() || null,
-        CNH: driver_license?.trim() || null,
+        CNH: driverLicense || null,
         Escolaridade: primaryEducation.level || req.body.education_level || null,
         Curso: primaryEducation.course || req.body.course || null,
         'Instituicao de Ensino': primaryEducation.institution || req.body.institution || null,
@@ -877,8 +925,8 @@ router.post(
       const activityNote = appliedJobTitle
         ? `Candidatura enviada para a vaga "${appliedJobTitle}" e perfil registrado no Banco de Talentos.`
         : isNew
-          ? `Cadastro realizado no Banco de Talentos A&L (Área: ${interest_area || 'Geral'})`
-          : `Perfil atualizado no Banco de Talentos A&L (Área: ${interest_area || 'Geral'})`
+          ? `Cadastro realizado no Banco de Talentos A&L (Área: ${interestArea || 'Geral'})`
+          : `Perfil atualizado no Banco de Talentos A&L (Área: ${interestArea || 'Geral'})`
 
       await conn.query(
         `INSERT INTO activity (
@@ -1064,14 +1112,22 @@ router.get('/candidates', adminAuth, async (req, res) => {
     }
 
     if (area?.trim()) {
+      // Área da lista oficial: compara com cada item do valor salvo ("A; B").
+      // Texto livre (ex.: "Segurança"): mantém a busca parcial.
+      const areaKey = categoryKey(area)
+      const isListedArea = (await getInterestAreas(db)).some((item) => categoryKey(item) === areaKey)
+      const areaCondition = isListedArea
+        ? `LOCATE(CONCAT(';', ?, ';'), CONCAT(';', REPLACE(TRIM(ef_area.value), '; ', ';'), ';')) > 0`
+        : 'ef_area.value LIKE ?'
+
       whereClauses.push(`EXISTS (
         SELECT 1 FROM extra_field ef_area
         WHERE ef_area.data_item_id = c.candidate_id
           AND ef_area.data_item_type = 100
           AND ef_area.field_name = 'Area de Interesse'
-          AND ef_area.value LIKE ?
+          AND ${areaCondition}
       )`)
-      params.push(`%${area.trim()}%`)
+      params.push(isListedArea ? area.trim() : `%${area.trim()}%`)
     }
 
     if (experience?.trim()) {

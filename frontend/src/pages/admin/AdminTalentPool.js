@@ -5,15 +5,16 @@
 
 import {
   adminAssignCandidateToJob,
-  adminGetDepartments,
   adminGetJobs,
   adminGetTalentPool,
   adminGetTalentPoolCandidateDetail,
+  getFilters,
+  isSessionInterrupted,
   openAdminAttachment,
 } from '../../api.js'
-import { bindAdminLayoutEvents, renderAdminLayout } from '../../components/AdminLayout.js'
+import { bindAdminLayoutEvents, renderAdminLayout, renderAdminLoadError } from '../../components/AdminLayout.js'
 import { showToast } from '../../components/Toast.js'
-import { navigate } from '../../router.js'
+import { parseList } from '../../utils/categories.js'
 
 export async function renderAdminTalentPool(params, appEl) {
   // Renderiza Skeleton imediato
@@ -25,23 +26,27 @@ export async function renderAdminTalentPool(params, appEl) {
 
   let candidates = []
   let jobs = []
-  let departments = []
+  let interestAreas = []
 
   try {
-    const [tpRes, jobsRes, deptRes] = await Promise.all([
+    const [tpRes, jobsRes, filtersRes] = await Promise.all([
       adminGetTalentPool(),
       adminGetJobs({ status: 'active' }),
-      adminGetDepartments(),
+      getFilters(),
     ])
     candidates = tpRes.candidates || []
     jobs = jobsRes.jobs || []
-    departments = deptRes.departments || []
+    interestAreas = filtersRes.interest_areas || []
   } catch (err) {
-    if (err.message.includes('401')) {
-      navigate('/admin/login')
-      return
-    }
+    if (!appEl.isConnected || isSessionInterrupted(err)) return
+    renderAdminLoadError(appEl, err, {
+      title: 'Banco de Talentos',
+      activeRoute: '/admin/talent-pool',
+      onRetry: () => renderAdminTalentPool(params, appEl),
+    })
+    return
   }
+  if (!appEl.isConnected) return
 
   const content = `
     <!-- FILTROS ESTRUTURADOS -->
@@ -62,11 +67,7 @@ export async function renderAdminTalentPool(params, appEl) {
         <div style="width: 180px;">
           <select id="tp-filter-area" class="form-control" style="padding: 0.5rem 0.75rem; font-size: 0.875rem;">
             <option value="">Todas as Áreas</option>
-            ${departments.map((d) => `<option value="${escAttr(d.name)}">${escHtml(d.name)}</option>`).join('')}
-            <option value="Operacional">Operacional</option>
-            <option value="Engenharia">Engenharia</option>
-            <option value="Administrativo">Administrativo</option>
-            <option value="Segurança do Trabalho">Segurança do Trabalho</option>
+            ${interestAreas.map((a) => `<option value="${escAttr(a.value)}">${escHtml(a.label)}</option>`).join('')}
           </select>
         </div>
 
@@ -233,9 +234,7 @@ function renderCandidatesRows(candidates) {
 
 
         <td>
-          <span class="badge badge-green" style="margin-bottom: 0.25rem; display: inline-block;">
-            ${escHtml(c.interest_area || 'Geral')}
-          </span>
+          ${renderAreaBadges(c.interest_area)}
           <div style="font-weight: 600; color: var(--ael-ink); font-size: 0.8125rem;">
             ${escHtml(c.desired_role || 'Não informado')}
           </div>
@@ -313,6 +312,17 @@ function renderCandidatesRows(candidates) {
     `
     })
     .join('')
+}
+
+function renderAreaBadges(interestArea) {
+  const areas = parseList(interestArea || 'Geral')
+  const visible = areas.slice(0, 3)
+  return `
+    <div style="display: flex; flex-wrap: wrap; gap: 0.25rem; margin-bottom: 0.25rem; max-width: 260px;" title="${escAttr(areas.join('; '))}">
+      ${visible.map((area) => `<span class="badge badge-green">${escHtml(area)}</span>`).join('')}
+      ${areas.length > visible.length ? `<span style="font-size: 0.6875rem; color: var(--ael-muted); align-self: center;">+${areas.length - visible.length}</span>` : ''}
+    </div>
+  `
 }
 
 function bindTalentPoolEvents(appEl, initialCandidates, jobs) {
