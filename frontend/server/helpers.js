@@ -3,6 +3,12 @@
  */
 
 import path from 'path'
+import { signPhotoToken } from './auth/tokens.js'
+
+/** URL assinada da foto de perfil (ver signPhotoToken) */
+export function photoUrl(attachmentId) {
+  return `/api/attachments/${attachmentId}/download?p=${signPhotoToken(attachmentId)}`
+}
 
 /**
  * Mapeamento canônico dos status do pipeline de seleção do OpenCATS
@@ -29,6 +35,27 @@ export const ACCESS_LEVEL = {
   RECRUITER: 200,
   ADMIN: 500,
   SUPER_ADMIN: 900,
+}
+
+/**
+ * Condição SQL de "vaga publicada no portal". Segue a página de carreiras do
+ * OpenCATS (public = 1, status Active e não oculta pelo administrador) e inclui
+ * o status próprio do portal, 'Active-Share'. Assim, uma vaga encerrada ou
+ * pausada no OpenCATS sai do portal mesmo que continue marcada como pública.
+ * @param {string} alias alias da tabela joborder na consulta (opcional)
+ */
+export function publishedJobSql(alias = '') {
+  const p = alias ? `${alias}.` : ''
+  return `(${p}status = 'Active-Share' OR (${p}public = 1 AND ${p}status = 'Active' AND COALESCE(${p}is_admin_hidden, 0) = 0))`
+}
+
+/** Mesma regra de publishedJobSql para uma linha já lida (status, public, is_admin_hidden) */
+export function isJobPublished(job) {
+  if (!job) return false
+  return (
+    job.status === 'Active-Share' ||
+    (Number(job.public) === 1 && job.status === 'Active' && !Number(job.is_admin_hidden))
+  )
 }
 
 /**
@@ -94,6 +121,14 @@ export function sendError(
   return res.status(statusCode).json(response)
 }
 
+/** Nomes em disco dos anexos que serão substituídos (cláusula WHERE fixa, valores parametrizados) */
+async function listStoredFiles(dbOrConn, where, params) {
+  const [rows] = await dbOrConn
+    .execute(`SELECT stored_filename FROM attachment WHERE ${where}`, params)
+    .catch(() => [[]])
+  return rows.map((row) => row.stored_filename).filter(Boolean)
+}
+
 /**
  * Salva anexo de currículo na tabela attachment do OpenCATS
  * @param {import('mysql2/promise').Connection|import('mysql2/promise').Pool} dbOrConn
@@ -108,10 +143,13 @@ export async function saveCandidateAttachment(dbOrConn, candidateId, file) {
   const storedName = file.filename
   const originalName = file.originalname || file.filename
 
-  // Remove currículos anteriores para manter apenas o mais recente (mesmo padrão de saveCandidatePhoto)
-  await dbOrConn
-    .execute(`DELETE FROM attachment WHERE data_item_id = ? AND data_item_type = 100 AND resume = 1`, [candidateId])
-    .catch(() => {})
+  // Remove currículos anteriores para manter apenas o mais recente (mesmo padrão de saveCandidatePhoto).
+  // Os arquivos antigos são apagados do disco após a resposta de sucesso (cleanupUploadsOnFinish).
+  const oldResumeWhere = 'data_item_id = ? AND data_item_type = 100 AND resume = 1'
+  file.replacedStoredFiles = await listStoredFiles(dbOrConn, oldResumeWhere, [candidateId])
+  // Sem engolir erro: se o DELETE falhar, a operação inteira falha (rollback/500) e o
+  // arquivo antigo não é apagado do disco enquanto a linha dele ainda existir.
+  await dbOrConn.execute(`DELETE FROM attachment WHERE ${oldResumeWhere}`, [candidateId])
 
   const [result] = await dbOrConn.execute(
     `
@@ -150,13 +188,11 @@ export async function saveCandidatePhoto(dbOrConn, candidateId, file) {
   const storedName = file.filename
   const originalName = file.originalname || file.filename
 
-  // Remove fotos anteriores para manter apenas a mais recente
-  await dbOrConn
-    .execute(
-      `DELETE FROM attachment WHERE data_item_id = ? AND data_item_type = 100 AND (title = 'Foto de Perfil' OR content_type LIKE 'image/%')`,
-      [candidateId]
-    )
-    .catch(() => {})
+  // Remove fotos anteriores para manter apenas a mais recente (arquivos apagados após o sucesso)
+  const oldPhotoWhere =
+    "data_item_id = ? AND data_item_type = 100 AND (title = 'Foto de Perfil' OR content_type LIKE 'image/%')"
+  file.replacedStoredFiles = await listStoredFiles(dbOrConn, oldPhotoWhere, [candidateId])
+  await dbOrConn.execute(`DELETE FROM attachment WHERE ${oldPhotoWhere}`, [candidateId])
 
   const [result] = await dbOrConn.execute(
     `
@@ -284,7 +320,7 @@ export function formatCandidateProfile(c, extras = {}, apps = [], attachments = 
   const photoAtt = attachments.find(
     (a) => a.title === 'Foto de Perfil' || (a.content_type && a.content_type.startsWith('image/'))
   )
-  const photo_url = photoAtt ? `/api/attachments/${photoAtt.attachment_id}/download` : null
+  const photo_url = photoAtt ? photoUrl(photoAtt.attachment_id) : null
 
   // Currículo / anexo de documento atual (requer sessão para download — ver adminDownloadAttachmentHandler)
   const resumeAtt = attachments.find((a) => a.resume === 1)

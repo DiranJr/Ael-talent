@@ -4,12 +4,19 @@
 
 import fs from 'fs'
 import path from 'path'
-import { signDownloadToken, verifyAdminToken, verifyCandidateToken, verifyDownloadToken } from '../auth/tokens.js'
+import { getCandidateSessionError } from '../auth/candidateAuth.js'
+import {
+  signDownloadToken,
+  verifyAdminToken,
+  verifyCandidateToken,
+  verifyDownloadToken,
+  verifyPhotoToken,
+} from '../auth/tokens.js'
 import { getDb } from '../db.js'
-import { formatWhatsAppUrl, getCandidateExtraFields, STATUS_MAP, sendError, sendSuccess } from '../helpers.js'
+import { formatWhatsAppUrl, getCandidateExtraFields, photoUrl, STATUS_MAP, sendError, sendSuccess } from '../helpers.js'
 import { logger } from '../logger.js'
 import { UPLOAD_DIR } from '../upload.js'
-import { getAdminSessionError } from './admin.js'
+import { AdminSessionError, getAdminSessionError } from './admin.js'
 
 /**
  * GET /api/admin/candidates
@@ -96,7 +103,7 @@ export async function adminGetCandidatesHandler(req, res) {
       full_name: `${c.first_name} ${c.last_name}`.trim(),
       status_info: STATUS_MAP[c.status_code] || { label: `Status ${c.status_code}`, color: 'gray' },
       whatsapp_link: formatWhatsAppUrl(c.phone, c.first_name),
-      photo_url: c.photo_attachment_id ? `/api/attachments/${c.photo_attachment_id}/download` : null,
+      photo_url: c.photo_attachment_id ? photoUrl(c.photo_attachment_id) : null,
     }))
 
     return res.json({
@@ -271,6 +278,13 @@ export async function adminUpdateCandidateStatusHandler(req, res) {
     if (isNaN(statusCode) || isNaN(candidateId) || isNaN(jobId)) {
       return sendError(res, 'Dados inválidos para alteração de status.', 400)
     }
+    // Somente as etapas do pipeline conhecidas pelo portal e pelo OpenCATS
+    if (!Object.hasOwn(STATUS_MAP, statusCode)) {
+      return sendError(res, 'Etapa do processo seletivo inválida.', 400)
+    }
+    if (note !== undefined && note !== null && (typeof note !== 'string' || note.length > 2000)) {
+      return sendError(res, 'A observação deve ter no máximo 2000 caracteres.', 400)
+    }
 
     const db = await getDb()
     const userId = req.adminUser?.user_id || 1
@@ -278,13 +292,24 @@ export async function adminUpdateCandidateStatusHandler(req, res) {
       ? `${req.adminUser.first_name} ${req.adminUser.last_name || ''}`.trim()
       : req.adminUser?.user_name || 'Recrutador(a)'
 
-    // 1. Busca status atual para histórico
+    // 1. Busca a candidatura e a vaga: o recrutador só altera candidatos das próprias
+    // vagas (ou das sem recrutador), mesma regra de acesso às vagas no painel
     const [currentStatusRows] = await db.execute(
-      `SELECT status FROM candidate_joborder WHERE candidate_id = ? AND joborder_id = ? LIMIT 1`,
+      `SELECT cj.status, jo.recruiter
+       FROM candidate_joborder cj
+       JOIN joborder jo ON jo.joborder_id = cj.joborder_id
+       WHERE cj.candidate_id = ? AND cj.joborder_id = ? LIMIT 1`,
       [candidateId, jobId]
     )
+    if (!currentStatusRows.length) {
+      return sendError(res, 'Candidatura não encontrada.', 404)
+    }
+    const { recruiter } = currentStatusRows[0]
+    if ((req.adminUser?.access_level || 0) < 400 && recruiter && recruiter !== req.adminUser?.user_id) {
+      return sendError(res, 'Você não tem permissão para alterar candidatos desta vaga.', 403)
+    }
 
-    const statusFrom = currentStatusRows.length > 0 ? currentStatusRows[0].status || 0 : 0
+    const statusFrom = currentStatusRows[0].status || 0
 
     // 2. Atualiza candidate_joborder
     await db.execute(
@@ -371,15 +396,23 @@ export async function mintAttachmentDownloadTokenHandler(req, res) {
     }
 
     const db = await getDb()
-    const sessionError = admin && (await getAdminSessionError(db, admin))
+    const sessionError = admin
+      ? await getAdminSessionError(db, admin, token)
+      : await getCandidateSessionError(db, candidate)
     if (sessionError) return sendError(res, sessionError, 401)
 
-    const [rows] = await db.execute(`SELECT data_item_id FROM attachment WHERE attachment_id = ? LIMIT 1`, [id])
+    const [rows] = await db.execute(
+      `SELECT data_item_id, data_item_type FROM attachment WHERE attachment_id = ? LIMIT 1`,
+      [id]
+    )
     if (rows.length === 0) {
       return sendError(res, 'Anexo não encontrado.', 404)
     }
 
-    const isOwnerCandidate = candidate && candidate.candidate_id === rows[0].data_item_id
+    // data_item_type 100 = candidato no OpenCATS; anexos de empresa/vaga/contato
+    // com o mesmo número de registro não pertencem ao candidato
+    const isOwnerCandidate =
+      candidate && rows[0].data_item_type === 100 && candidate.candidate_id === rows[0].data_item_id
     if (!admin && !isOwnerCandidate) {
       return sendError(res, 'Você não tem permissão para baixar este anexo.', 403)
     }
@@ -404,6 +437,7 @@ export async function mintAttachmentDownloadTokenHandler(req, res) {
 
     return sendSuccess(res, { download_token, expires_in: 180 })
   } catch (err) {
+    if (err instanceof AdminSessionError) return sendError(res, err.message, err.status)
     console.error('[/attachments/:id/download-token] Erro:', err.message)
     return sendError(res, 'Erro ao gerar token de download.', 500)
   }
@@ -430,7 +464,7 @@ export async function adminDownloadAttachmentHandler(req, res) {
     const db = await getDb()
     const [rows] = await db.execute(
       `
-      SELECT original_filename, stored_filename, content_type, resume, data_item_id
+      SELECT original_filename, stored_filename, content_type, resume, data_item_id, data_item_type
       FROM attachment
       WHERE attachment_id = ?
       LIMIT 1
@@ -442,13 +476,23 @@ export async function adminDownloadAttachmentHandler(req, res) {
       return sendError(res, 'Anexo não encontrado.', 404)
     }
 
-    const { original_filename, stored_filename, content_type, resume, data_item_id } = rows[0]
+    const { original_filename, stored_filename, content_type, resume, data_item_id, data_item_type } = rows[0]
     const isDocument = resume === 1 || !(content_type || '').startsWith('image/')
+
+    if (!isDocument) {
+      // Foto de perfil: exige o link assinado (?p=) emitido nas respostas autenticadas
+      const photoGrant = verifyPhotoToken(req.query?.p, id)
+      const dlGrant = req.query?.dl ? verifyDownloadToken(req.query.dl, id) : null
+      if (!photoGrant && !dlGrant) {
+        return sendError(res, 'Link da imagem expirado ou inválido. Recarregue a página.', 401)
+      }
+    }
 
     if (isDocument) {
       const dl = req.query?.dl || null
       const grant = dl ? verifyDownloadToken(dl, id) : null
-      const isOwnerCandidate = grant?.subjectType === 'candidate' && grant.subjectId === data_item_id
+      const isOwnerCandidate =
+        grant?.subjectType === 'candidate' && data_item_type === 100 && grant.subjectId === data_item_id
       const isAdminGrant = grant?.subjectType === 'admin'
 
       if (!isAdminGrant && !isOwnerCandidate) {

@@ -3,7 +3,7 @@
  */
 
 import { getDb } from '../db.js'
-import { sendError, sendSuccess } from '../helpers.js'
+import { publishedJobSql, sendError, sendSuccess } from '../helpers.js'
 import { logger } from '../logger.js'
 
 // Status aceitos em joborder.status: os do OpenCATS + 'Active-Share' (publicada no portal)
@@ -141,7 +141,7 @@ export async function adminGetJobsHandler(req, res) {
     }
 
     if (status === 'active') {
-      where += " AND (jo.status = 'Active-Share' OR jo.public = 1)"
+      where += ` AND ${publishedJobSql('jo')}`
     } else if (status === 'closed') {
       where += " AND (jo.status = 'Closed' OR jo.status = 'Canceled')"
     } else if (status === 'hold') {
@@ -163,6 +163,7 @@ export async function adminGetJobsHandler(req, res) {
         jo.status,
         jo.is_hot,
         jo.public,
+        ${publishedJobSql('jo')} AS is_published,
         jo.city,
         jo.state,
         jo.openings,
@@ -187,7 +188,8 @@ export async function adminGetJobsHandler(req, res) {
     `
 
     const [rows] = await db.execute(sql, params)
-    return res.json({ success: true, jobs: rows, total: rows.length })
+    const jobs = rows.map((row) => ({ ...row, is_published: Boolean(row.is_published) }))
+    return res.json({ success: true, jobs, total: jobs.length })
   } catch (err) {
     console.error('[/api/admin/jobs] Erro:', err.message)
     return sendError(res, 'Erro ao buscar vagas do painel.', 500)
@@ -216,6 +218,7 @@ export async function adminGetJobHandler(req, res) {
         jo.type,
         jo.status,
         jo.public,
+        ${publishedJobSql('jo')} AS is_published,
         jo.city,
         jo.state,
         jo.openings,
@@ -239,7 +242,8 @@ export async function adminGetJobHandler(req, res) {
     if (!rows.length) {
       return sendError(res, 'Vaga não encontrada.', 404)
     }
-    const { recruiter, ...job } = rows[0]
+    const { recruiter, ...row } = rows[0]
+    const job = { ...row, is_published: Boolean(row.is_published) }
     if (!canAccessJob(req.adminUser, { recruiter })) {
       return sendError(res, 'Você não tem permissão para acessar esta vaga.', 403)
     }
@@ -257,36 +261,56 @@ export async function adminGetJobHandler(req, res) {
  */
 export async function adminCreateJobHandler(req, res) {
   try {
-    const {
-      title,
-      description,
-      notes,
-      type = 'Full Time',
-      city = 'Parauapebas',
-      state = 'PA',
-      department_id,
-      recruiter_id,
-      openings = 1,
-      is_public = true,
-      status = 'Active-Share',
-    } = req.body
+    const body = req.body || {}
+    const { title, description, notes, type = 'Full Time', city = 'Parauapebas', state = 'PA', openings = 1 } = body
+    const user = req.adminUser || {}
 
-    const textError = validateJobTexts(req.body)
+    const textError = validateJobTexts(body)
     if (textError) {
       return sendError(res, textError, 400)
     }
     if (!title?.trim()) {
       return sendError(res, 'Título da vaga é obrigatório.', 400)
     }
+    if (!type?.trim()) {
+      return sendError(res, 'Regime de contratação inválido.', 400)
+    }
+
+    // Mesma regra da edição. Sem is_public nem status, a vaga é publicada (padrão
+    // do formulário); com is_public falso e sem status, fica pausada ('On Hold').
+    const publication = resolvePublication(body)
+    const { status: finalStatus, public: finalPublic } = publication.status
+      ? publication
+      : { status: 'Active-Share', public: 1 }
+
+    const finalOpenings = typeof openings === 'string' ? parseJobId(openings.trim()) : openings
+    if (!Number.isInteger(finalOpenings) || finalOpenings < 1 || finalOpenings > MAX_OPENINGS) {
+      return sendError(res, `Número de vagas deve ser um inteiro entre 1 e ${MAX_OPENINGS}.`, 400)
+    }
+    const deptId = body.department_id === undefined ? null : parseOptionalId(body.department_id, 'Departamento')
+    const userId = user.user_id
+    const recruiterId =
+      (body.recruiter_id === undefined ? null : parseOptionalId(body.recruiter_id, 'Recrutador')) || userId
+
+    if (recruiterId !== userId && (user.access_level || 0) < 400) {
+      return sendError(res, 'Apenas Administradores do RH podem atribuir a vaga a outro recrutador.', 403)
+    }
 
     const db = await getDb()
 
-    const finalStatus = is_public ? 'Active-Share' : status || 'Active'
-    const finalPublic = is_public ? 1 : 0
-    const finalOpenings = parseInt(openings) || 1
-    const deptId = department_id ? parseInt(department_id) : null
-    const recruiterId = recruiter_id ? parseInt(recruiter_id, 10) : req.adminUser?.user_id || 1
-    const userId = req.adminUser?.user_id || 1
+    if (deptId) {
+      const [departments] = await db.execute(
+        'SELECT company_department_id FROM company_department WHERE company_department_id = ?',
+        [deptId]
+      )
+      if (!departments.length) return sendError(res, 'Departamento não encontrado.', 400)
+    }
+    if (recruiterId !== userId) {
+      const [recruiters] = await db.execute('SELECT user_id FROM user WHERE user_id = ? AND is_active = 1', [
+        recruiterId,
+      ])
+      if (!recruiters.length) return sendError(res, 'Recrutador não encontrado ou inativo.', 400)
+    }
 
     const [result] = await db.execute(
       `
@@ -318,7 +342,7 @@ export async function adminCreateJobHandler(req, res) {
         title.trim(),
         description?.trim() || '',
         notes?.trim() || '',
-        type,
+        type.trim(),
         finalStatus,
         finalPublic,
         city?.trim() || '',
@@ -334,18 +358,24 @@ export async function adminCreateJobHandler(req, res) {
 
     logger.info('AUDIT: vaga criada', {
       requestId: req.id,
-      extra: { action: 'job.create', joborder_id: result.insertId, title: title.trim(), by_user_id: userId },
+      extra: {
+        action: 'job.create',
+        joborder_id: result.insertId,
+        title: title.trim(),
+        status: finalStatus,
+        recruiter_id: recruiterId,
+        by_user_id: userId,
+      },
     })
 
     return sendSuccess(
       res,
-      {
-        joborder_id: result.insertId,
-      },
+      { joborder_id: result.insertId, status: finalStatus, public: finalPublic },
       'Vaga criada com sucesso!',
       201
     )
   } catch (err) {
+    if (err instanceof JobRequestError) return sendError(res, err.message, err.status)
     console.error('[/api/admin/jobs:POST] Erro:', err.message)
     return sendError(res, 'Erro ao criar vaga.', 500)
   }

@@ -26,12 +26,13 @@
     "test:authz": "node test_authorization_matrix.js",
     "test:candidate-portal": "node test_candidate_portal_suite.js",
     "test:job-edit": "node test_job_edit_suite.js",
+    "test:session": "node test_session_revocation_suite.js",
+    "test:security": "node test_security_regression_suite.js",
+    "test:categories": "node test_opencats_categories_suite.js",
     "test:homologacao-adversarial": "node test_homologacao_adversarial.js",
     "test:homologacao-volume": "node test_homologacao_volume.js",
-    "test:all": "node test_hardening_suite.js && node test_audit_suite.js && node test_homologation_suite.js && node test_recruiter_feature.js && node test_complete_lifecycle.js && node test_authorization_matrix.js && node test_candidate_portal_suite.js && node test_job_edit_suite.js"
+    "test:all": "node test_hardening_suite.js && node test_audit_suite.js && node test_homologation_suite.js && node test_recruiter_feature.js && node test_complete_lifecycle.js && node test_authorization_matrix.js && node test_candidate_portal_suite.js && node test_job_edit_suite.js && node test_session_revocation_suite.js && node test_security_regression_suite.js && node test_opencats_categories_suite.js"
   },
-
-
   "devDependencies": {
     "@biomejs/biome": "2.5.9",
     "@playwright/test": "1.62.1",
@@ -43,10 +44,10 @@
     "bcryptjs": "^3.0.3",
     "cors": "^2.8.5",
     "dotenv": "^16.4.5",
-    "express": "^4.18.2",
+    "express": "^4.22.3",
     "express-rate-limit": "^8.6.2",
     "multer": "^2.2.0",
     "mysql2": "^3.9.2",
-    "nodemailer": "^9.0.5"
+    "nodemailer": "^10.6.7"
   }
 }

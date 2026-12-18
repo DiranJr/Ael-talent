@@ -3,11 +3,30 @@
  * Salva candidato, anexo de currículo e vincula à vaga no OpenCATS
  */
 
+import fs from 'node:fs/promises'
 import { getDb } from '../db.js'
-import { saveCandidateAttachment, saveCandidateExtraField, sendError, sendSuccess } from '../helpers.js'
+import { isJobPublished, saveCandidateAttachment, saveCandidateExtraField, sendError, sendSuccess } from '../helpers.js'
 import { validateUploadedFile } from '../upload.js'
 
+/**
+ * POST /api/apply — candidatura pública, sem login.
+ *
+ * Quem envia o formulário não prova ser o dono do e-mail. Por isso, para um
+ * e-mail já cadastrado, a candidatura é registrada, mas telefone, cidade, UF e
+ * currículo do cadastro existente não são alterados: o candidato atualiza esses
+ * dados na Minha Área, depois de fazer login.
+ * O arquivo enviado é removido do disco sempre que não for gravado no banco.
+ */
 export async function applyHandler(req, res) {
+  const upload = { keep: false }
+  try {
+    return await handleApply(req, res, upload)
+  } finally {
+    if (req.file && !upload.keep) await fs.unlink(req.file.path).catch(() => {})
+  }
+}
+
+async function handleApply(req, res, upload) {
   const { name, email, phone, joborder_id, city, state, message, consent_lgpd } = req.body
 
   const resumeFile = req.file
@@ -41,15 +60,15 @@ export async function applyHandler(req, res) {
   // Confirma que a vaga existe e está aberta para candidaturas antes de abrir
   // a transação — evita criar candidate_joborder órfão (vaga inexistente) ou
   // candidatura em vaga já encerrada/pausada.
-  const [jobRows] = await db.execute(`SELECT joborder_id, status, public FROM joborder WHERE joborder_id = ? LIMIT 1`, [
-    jobId,
-  ])
+  const [jobRows] = await db.execute(
+    `SELECT joborder_id, status, public, is_admin_hidden FROM joborder WHERE joborder_id = ? LIMIT 1`,
+    [jobId]
+  )
   if (jobRows.length === 0) {
     return sendError(res, 'Vaga não encontrada.', 404)
   }
   const job = jobRows[0]
-  const jobIsOpen = job.status === 'Active-Share' || job.public === 1
-  if (!jobIsOpen) {
+  if (!isJobPublished(job)) {
     return sendError(res, 'Esta vaga não está mais aceitando candidaturas.', 409)
   }
 
@@ -67,19 +86,10 @@ export async function applyHandler(req, res) {
       cleanEmail,
     ])
 
-    if (existing.length > 0) {
+    const isExistingCandidate = existing.length > 0
+    if (isExistingCandidate) {
+      // Sem login não há prova de posse do e-mail: o cadastro existente não é alterado
       candidateId = existing[0].candidate_id
-      await conn.execute(
-        `
-        UPDATE candidate SET
-          phone_cell = COALESCE(NULLIF(?, ''), phone_cell),
-          city = COALESCE(NULLIF(?, ''), city),
-          state = COALESCE(NULLIF(?, ''), state),
-          date_modified = NOW()
-        WHERE candidate_id = ?
-      `,
-        [phone.trim(), city?.trim() || null, state?.trim()?.toUpperCase() || null, candidateId]
-      )
     } else {
       // 2. Insere novo candidato nativo
       const nameParts = name.trim().split(/\s+/)
@@ -159,9 +169,9 @@ export async function applyHandler(req, res) {
       )
       .catch(() => {})
 
-    // 6. Salva o currículo como attachment
+    // 6. Salva o currículo como attachment (só para cadastro novo: não substitui o de outra pessoa)
     let attachmentId = null
-    if (resumeFile) {
+    if (resumeFile && !isExistingCandidate) {
       attachmentId = await saveCandidateAttachment(conn, candidateId, resumeFile)
     }
 
@@ -194,6 +204,7 @@ export async function applyHandler(req, res) {
       .catch(() => {})
 
     await conn.commit()
+    if (attachmentId) upload.keep = true
 
     return sendSuccess(
       res,
@@ -202,20 +213,14 @@ export async function applyHandler(req, res) {
         application_id: appResult.insertId,
         attachment_id: attachmentId,
       },
-      'Candidatura enviada com sucesso!',
+      isExistingCandidate
+        ? 'Candidatura enviada com sucesso! Para atualizar seus dados ou currículo, acesse a Minha Área.'
+        : 'Candidatura enviada com sucesso!',
       201
     )
   } catch (err) {
     await conn.rollback()
     console.error('[/api/apply] Erro:', err.message)
-
-    // Limpa arquivo temporário em caso de erro
-    if (resumeFile) {
-      try {
-        const fs = await import('fs/promises')
-        await fs.unlink(resumeFile.path)
-      } catch (_) {}
-    }
 
     // Corrida entre duas candidaturas simultâneas com o mesmo e-mail (ex.: duplo
     // clique) — o índice único de candidate.email1 é quem decide por último.

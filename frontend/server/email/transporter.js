@@ -71,7 +71,8 @@ function createDevLogTransporter() {
       console.log(`Para: ${mailOptions.to}`)
       console.log(`De: ${mailOptions.from}`)
       console.log(`Assunto: ${mailOptions.subject}`)
-      if (mailOptions.text) console.log(`Texto:\n${mailOptions.text}`)
+      // Em produção o corpo nunca vai para o log: ele pode conter códigos de redefinição de senha
+      if (mailOptions.text && process.env.NODE_ENV !== 'production') console.log(`Texto:\n${mailOptions.text}`)
       console.log('======================================================================\n')
       return {
         messageId: `dev-mock-${Date.now()}-${Math.random().toString(36).substring(2, 9)}`,

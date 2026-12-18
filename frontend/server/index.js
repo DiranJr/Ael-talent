@@ -16,7 +16,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import cors from 'cors'
 import express from 'express'
-import { adminAuthLimiter } from './auth/rateLimit.js'
+import { adminAuthLimiter, applyLimiter, candidateUploadLimiter, lookupLimiter } from './auth/rateLimit.js'
 import { getDb } from './db.js'
 import { sendError } from './helpers.js'
 import { logger } from './logger.js'
@@ -50,7 +50,7 @@ import adminUsersRouter from './routes/adminUsers.js'
 import { applyHandler } from './routes/apply.js'
 import { filtersHandler, jobDetailHandler, jobsHandler } from './routes/jobs.js'
 import talentPoolRouter from './routes/talentPool.js'
-import { upload } from './upload.js'
+import { cleanupUploadsOnFinish, upload } from './upload.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const app = express()
@@ -89,15 +89,27 @@ if (process.env.NODE_ENV === 'production') {
 
   const candidateSecret = process.env.SESSION_SECRET || ''
   const adminSecret = process.env.ADMIN_SESSION_SECRET || process.env.SESSION_SECRET || ''
+  // Textos de exemplo dos arquivos .env.*.example têm mais de 32 caracteres e passariam no teste de tamanho
+  const isPlaceholder = (value) => /cole_aqui|gere_|gerada_com|sua_chave|change_?me|placeholder|exemplo/i.test(value)
 
-  if (!candidateSecret || candidateSecret.length < 32 || weakSecrets.has(candidateSecret.toLowerCase())) {
+  if (
+    !candidateSecret ||
+    candidateSecret.length < 32 ||
+    weakSecrets.has(candidateSecret.toLowerCase()) ||
+    isPlaceholder(candidateSecret)
+  ) {
     logger.error('CRÍTICO: SESSION_SECRET inseguro ou ausente em produção! O processo será encerrado.', {
       error: new Error('SESSION_SECRET fraco ou padrão detectado.'),
     })
     process.exit(1)
   }
 
-  if (!adminSecret || adminSecret.length < 32 || weakSecrets.has(adminSecret.toLowerCase())) {
+  if (
+    !adminSecret ||
+    adminSecret.length < 32 ||
+    weakSecrets.has(adminSecret.toLowerCase()) ||
+    isPlaceholder(adminSecret)
+  ) {
     logger.error('CRÍTICO: ADMIN_SESSION_SECRET inseguro ou ausente em produção! O processo será encerrado.', {
       error: new Error('ADMIN_SESSION_SECRET fraco ou padrão detectado.'),
     })
@@ -140,10 +152,12 @@ app.use((req, res, next) => {
   res.on('finish', () => {
     const duration = Date.now() - start
     if (req.path !== '/api/health') {
-      logger.info(`${req.method} ${req.originalUrl} - ${res.statusCode} (${duration}ms)`, {
+      // Sem a query string: ela pode conter e-mail (?email=), buscas por nome e tokens de download (?dl=)
+      const route = req.originalUrl.split('?')[0]
+      logger.info(`${req.method} ${route} - ${res.statusCode} (${duration}ms)`, {
         requestId: req.id,
         method: req.method,
-        route: req.originalUrl,
+        route,
         status: res.statusCode,
         durationMs: duration,
       })
@@ -211,9 +225,12 @@ app.use(
 
 app.use(express.json({ limit: '2mb' }))
 
+// Arquivos enviados que não ficaram no banco (erro) ou que foram substituídos (sucesso) saem do disco
+app.use(cleanupUploadsOnFinish)
+
 // Respostas autenticadas não podem ficar em cache do navegador ou de proxies:
 // em computador compartilhado, dados de uma sessão não devem sobreviver a ela.
-app.use(['/api/admin', '/api/talent-pool'], (_req, res, next) => {
+app.use(['/api/admin', '/api/talent-pool', '/api/attachments'], (_req, res, next) => {
   res.setHeader('Cache-Control', 'no-store')
   next()
 })
@@ -240,7 +257,8 @@ app.get('/api/health', async (req, res) => {
 app.get('/api/jobs', jobsHandler)
 app.get('/api/jobs/:id', jobDetailHandler)
 app.get('/api/filters', filtersHandler)
-app.post('/api/apply', upload.single('resume'), applyHandler)
+// Limite antes do upload: envios em excesso nem chegam a gravar arquivo no disco
+app.post('/api/apply', applyLimiter, upload.single('resume'), applyHandler)
 
 // ─── Rotas Administrativas (RH) — Protegidas ────────────────────
 // Login Administrativo com Rate Limiting
@@ -280,6 +298,9 @@ app.delete('/api/admin/departments/:id', adminAuth, adminDeleteDepartmentHandler
 app.use('/api/admin/users', adminAuth, adminUsersRouter)
 
 // Banco de Talentos & Portal do Candidato
+// Limites aplicados antes do roteador: o upload só é gravado depois deles
+app.get('/api/talent-pool/lookup', lookupLimiter)
+app.post(['/api/talent-pool/photo', '/api/talent-pool/resume'], candidateUploadLimiter)
 app.use('/api/talent-pool', talentPoolRouter)
 
 // ─── Serve o build Vite em produção ─────────────────────────────
