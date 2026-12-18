@@ -4,9 +4,9 @@
 
 import bcrypt from 'bcryptjs'
 import crypto from 'crypto'
-import { revokeAdminToken, signAdminToken, verifyAdminToken } from '../auth/tokens.js'
+import { hashAdminToken, revokeAdminToken, signAdminToken, verifyAdminToken } from '../auth/tokens.js'
 import { getDb } from '../db.js'
-import { getUserRoleLabel, sendError, sendSuccess } from '../helpers.js'
+import { getUserRoleLabel, publishedJobSql, sendError, sendSuccess } from '../helpers.js'
 import { logger } from '../logger.js'
 
 /**
@@ -17,11 +17,53 @@ import { logger } from '../logger.js'
  * acesso) mudou desde a emissão do token — isso revoga sessões antigas
  * imediatamente em vez de esperar a expiração natural de até 24h.
  */
+/** Erro de sessão que já carrega o status HTTP da resposta */
+export class AdminSessionError extends Error {
+  constructor(message, status) {
+    super(message)
+    this.status = status
+  }
+}
+
+const REVOCATION_TABLE_MISSING =
+  'Painel do RH indisponível: atualização do banco pendente (migração 006). Contate o suporte técnico.'
+
 /**
- * Confere no banco se a sessão do RH continua válida (conta ativa, credenciais e
- * nível de acesso inalterados). Retorna a mensagem de recusa ou null.
+ * Informa se o token foi encerrado por logout. A lista fica no banco, e não só
+ * na memória, para continuar valendo depois de a API reiniciar. Sem a tabela
+ * (migração 006 não aplicada) a sessão é recusada com 503: aceitar o token
+ * reabriria sessões já encerradas.
  */
-export async function getAdminSessionError(db, payload) {
+async function isAdminTokenRevoked(db, token) {
+  try {
+    const [rows] = await db.execute('SELECT 1 FROM ael_admin_session_revocation WHERE token_hash = ? LIMIT 1', [
+      hashAdminToken(token),
+    ])
+    return rows.length > 0
+  } catch (err) {
+    if (err.code === 'ER_NO_SUCH_TABLE') {
+      logger.error(
+        'CRÍTICO: tabela ael_admin_session_revocation ausente. Aplique scripts/006_admin_session_revocation.sql.',
+        {
+          error: err,
+        }
+      )
+      throw new AdminSessionError(REVOCATION_TABLE_MISSING, 503)
+    }
+    throw err
+  }
+}
+
+/**
+ * Confere no banco se a sessão do RH continua válida: token não encerrado por
+ * logout, conta ativa, credenciais e nível de acesso inalterados.
+ * Retorna a mensagem de recusa ou null. Lança AdminSessionError (503) se a
+ * migração 006 não foi aplicada.
+ */
+export async function getAdminSessionError(db, payload, token) {
+  if (!token) return 'Sessão administrativa expirada ou inválida.'
+  if (await isAdminTokenRevoked(db, token)) return 'Sessão encerrada. Faça login novamente.'
+
   const [rows] = await db.execute(
     `SELECT access_level, is_active, credentials_changed_at FROM user WHERE user_id = ? LIMIT 1`,
     [payload.user_id]
@@ -45,10 +87,9 @@ export async function adminAuth(req, res, next) {
   const authHeader = req.headers.authorization
   let token = null
 
+  // Só pelo cabeçalho: token de sessão em URL acabaria em logs e no histórico do navegador
   if (authHeader && authHeader.startsWith('Bearer ')) {
     token = authHeader.split(' ')[1]
-  } else if (req.query?.token) {
-    token = req.query.token
   }
 
   if (!token) {
@@ -63,13 +104,14 @@ export async function adminAuth(req, res, next) {
 
   try {
     const db = await getDb()
-    const sessionError = await getAdminSessionError(db, payload)
+    const sessionError = await getAdminSessionError(db, payload, token)
     if (sessionError) return sendError(res, sessionError, 401)
 
     req.adminUser = payload
     req.adminToken = token
     next()
   } catch (err) {
+    if (err instanceof AdminSessionError) return sendError(res, err.message, err.status)
     console.error('[adminAuth] Erro ao validar sessão:', err.message)
     return sendError(res, 'Erro ao validar sessão administrativa.', 500)
   }
@@ -202,11 +244,25 @@ export async function adminLoginHandler(req, res) {
  * POST /api/admin/logout
  * Encerra a sessão atual: o token deixa de ser aceito imediatamente
  */
-export function adminLogoutHandler(req, res) {
-  revokeAdminToken(req.adminToken, req.adminUser.exp)
+export async function adminLogoutHandler(req, res) {
+  const { user_id: userId, exp } = req.adminUser
+  // Vale na hora para este processo, mesmo que a gravação no banco falhe
+  revokeAdminToken(req.adminToken, exp)
+  try {
+    const db = await getDb()
+    await db.execute(
+      'INSERT IGNORE INTO ael_admin_session_revocation (token_hash, user_id, expires_at) VALUES (?, ?, ?)',
+      [hashAdminToken(req.adminToken), userId, new Date(exp)]
+    )
+    // Tokens já expirados não precisam mais da lista
+    await db.execute('DELETE FROM ael_admin_session_revocation WHERE expires_at < UTC_TIMESTAMP() LIMIT 1000')
+  } catch (err) {
+    logger.error('Falha ao gravar o encerramento da sessão do RH', { requestId: req.id, error: err })
+    return sendError(res, 'Não foi possível encerrar a sessão no servidor. Tente novamente.', 500)
+  }
   logger.info('AUDIT: logout administrativo realizado', {
     requestId: req.id,
-    extra: { action: 'admin.logout', user_id: req.adminUser.user_id },
+    extra: { action: 'admin.logout', user_id: userId },
   })
   return sendSuccess(res, {}, 'Sessão encerrada com sucesso!')
 }
@@ -238,7 +294,7 @@ export async function adminStatsHandler(req, res) {
       `
       SELECT COUNT(*) AS total_active_jobs
       FROM joborder jo
-      WHERE (jo.status = 'Active-Share' OR jo.public = 1) ${jobScopeWhere}
+      WHERE ${publishedJobSql('jo')} ${jobScopeWhere}
     `,
       jobParams
     )
@@ -310,6 +366,7 @@ export async function adminStatsHandler(req, res) {
         jo.city,
         jo.state,
         jo.status,
+        ${publishedJobSql('jo')} AS is_published,
         COALESCE(cd.name, 'Geral') AS department,
         COUNT(cj.candidate_joborder_id) AS total_applicants
       FROM joborder jo

@@ -27,13 +27,24 @@ const ADMIN_EXP_MS = 24 * 60 * 60 * 1000 // 24 horas
  * Emite token assinado para o candidato
  */
 export function signCandidateToken(payload) {
+  const now = Date.now()
   const tokenData = {
     ...payload,
-    exp: Date.now() + CANDIDATE_EXP_MS,
+    iat: now,
+    exp: now + CANDIDATE_EXP_MS,
   }
   const data = Buffer.from(JSON.stringify(tokenData)).toString('base64url')
   const sig = crypto.createHmac('sha256', CANDIDATE_SECRET).update(data).digest('base64url')
   return `${data}.${sig}`
+}
+
+/**
+ * Momento de emissão do token do candidato (ms). Tokens anteriores ao campo iat
+ * são deduzidos da expiração, que sempre foi emissão + 30 dias.
+ */
+export function candidateTokenIssuedAt(payload) {
+  if (typeof payload?.iat === 'number') return payload.iat
+  return (payload?.exp || 0) - CANDIDATE_EXP_MS
 }
 
 /**
@@ -62,15 +73,18 @@ export function verifyCandidateToken(token) {
   }
 }
 
-// Tokens do RH encerrados por logout, até expirarem naturalmente. Guarda só o
-// hash do token. Fica em memória (a API roda em processo único): um reinício
-// esvazia a lista, e o token volta a depender da expiração de 24h.
+// Tokens do RH encerrados por logout neste processo. É só um atalho: a lista
+// definitiva fica na tabela ael_admin_session_revocation (migração 006), que
+// sobrevive a reinicializações e é consultada em toda requisição do painel.
 const revokedAdminTokens = new Map()
 
-const hashToken = (token) => crypto.createHash('sha256').update(token).digest('hex')
+/** SHA-256 (hex) do token: é o que se guarda, nunca o token em si */
+export const hashAdminToken = (token) => crypto.createHash('sha256').update(token).digest('hex')
+const hashToken = hashAdminToken
 
 /**
- * Revoga um token do RH (logout). Espera um token já validado por verifyAdminToken.
+ * Revoga um token do RH na memória deste processo. Espera um token já validado
+ * por verifyAdminToken. A gravação persistente é feita pelo handler de logout.
  */
 export function revokeAdminToken(token, exp) {
   const now = Date.now()
@@ -173,6 +187,43 @@ export function verifyDownloadToken(token, expectedAttachmentId = null) {
     return payload
   } catch {
     return null
+  }
+}
+
+const PHOTO_TOKEN_TTL_MS = 12 * 60 * 60 * 1000 // 12 horas
+
+/**
+ * Assinatura do link da foto de perfil do candidato (<img src>). Sem ela, as
+ * fotos poderiam ser baixadas em massa percorrendo os IDs sequenciais.
+ * Válida só para o anexo indicado; não autoriza currículos nem outras rotas.
+ */
+export function signPhotoToken(attachmentId) {
+  const data = Buffer.from(JSON.stringify({ typ: 'ph', attachmentId, exp: Date.now() + PHOTO_TOKEN_TTL_MS })).toString(
+    'base64url'
+  )
+  const sig = crypto.createHmac('sha256', DOWNLOAD_SECRET).update(data).digest('base64url')
+  return `${data}.${sig}`
+}
+
+/** Confere a assinatura do link de foto para o anexo da URL */
+export function verifyPhotoToken(token, expectedAttachmentId) {
+  if (!token || typeof token !== 'string') return false
+  const [data, sig, extra] = token.split('.')
+  if (!data || !sig || extra !== undefined) return false
+  const expectedSig = crypto.createHmac('sha256', DOWNLOAD_SECRET).update(data).digest('base64url')
+  const a = Buffer.from(sig)
+  const b = Buffer.from(expectedSig)
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return false
+  try {
+    const payload = JSON.parse(Buffer.from(data, 'base64url').toString('utf8'))
+    return (
+      payload?.typ === 'ph' &&
+      typeof payload.exp === 'number' &&
+      Date.now() <= payload.exp &&
+      payload.attachmentId === expectedAttachmentId
+    )
+  } catch {
+    return false
   }
 }
 
