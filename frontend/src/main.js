@@ -87,9 +87,35 @@ setAdminSessionExpiredHandler(() => {
   navigate('/admin/login')
 })
 
+// ─── Sessão do candidato ───────────────────────────────────────
+// Telas do portal que exibem ou enviam dados do candidato conectado
+const isCandidateFormPath = (path) =>
+  path === '/talent-pool' ||
+  path.startsWith('/talent-pool/') ||
+  path === '/banco-talentos' ||
+  /^\/jobs\/[^/]+\/apply$/.test(path)
+const isCandidateDataPath = (path) =>
+  path === '/candidato' || path === '/meu-perfil' || /^\/jobs\/[^/]+$/.test(path) || isCandidateFormPath(path)
+
 // Login/logout feito em outra aba: esta aba acompanha a sessão atual do navegador
 window.addEventListener('storage', (e) => {
-  if (e.key === 'ael_admin_token' && isAdminPath(getCurrentPath())) reloadRoute()
+  if (e.storageArea && e.storageArea !== localStorage) return
+  const path = getCurrentPath()
+  const isCleared = e.key === null // localStorage.clear()
+
+  if ((e.key === 'ael_admin_token' || isCleared) && isAdminPath(path)) {
+    reloadRoute()
+    return
+  }
+
+  if (e.key === 'ael_candidate_token' || e.key === 'ael_candidate_user' || isCleared) {
+    // Cabeçalho público mostra o nome do candidato conectado
+    window.dispatchEvent(new Event('ael:candidate-session'))
+    if (e.key === 'ael_candidate_user' || !isCandidateDataPath(path)) return
+    // Formulário em preenchimento sem login: entrar em outra aba não apaga o que foi digitado
+    if (!isCleared && !e.oldValue && isCandidateFormPath(path)) return
+    reloadRoute()
+  }
 })
 
 // ─── Inicia o router ───────────────────────────────────────────

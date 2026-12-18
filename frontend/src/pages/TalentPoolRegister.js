@@ -26,6 +26,7 @@ import {
 } from '../components/CategoryPicker.js'
 import { showToast } from '../components/Toast.js'
 import { CNH_NONE, parseCnh, parseList, serializeList } from '../utils/categories.js'
+import { parseJobId } from '../utils/jobs.js'
 
 const SUGGESTED_SKILLS = [
   'Excel Avançado',
@@ -53,7 +54,16 @@ const SUGGESTED_SKILLS = [
 ]
 
 export async function renderTalentPoolRegister(params, appEl) {
-  const jobId = params?.id || new URLSearchParams(window.location.hash.split('?')[1] || '').get('job_id') || null
+  // ID da vaga vindo da URL: só numérico. Em /jobs/:id/apply um ID inválido
+  // mostra "vaga não encontrada"; um ?job_id= inválido é apenas ignorado.
+  if (params?.id !== undefined && !parseJobId(params.id)) {
+    appEl.innerHTML = jobNotFoundState()
+    return
+  }
+  const jobId =
+    parseJobId(params?.id) ||
+    parseJobId(new URLSearchParams(window.location.hash.split('?')[1] || '').get('job_id')) ||
+    null
   let targetJob = null
   let interestAreas = []
   let loggedInCandidate = null
@@ -413,7 +423,7 @@ export async function renderTalentPoolRegister(params, appEl) {
             <div style="width: 60px; height: 60px; border-radius: 50%; overflow: hidden; border: 2px solid var(--ael-green-base); background: #ffffff; display: flex; align-items: center; justify-content: center; flex-shrink: 0;" id="tp-photo-preview-wrap">
               ${
                 data.photo_preview_url || data.photo_url
-                  ? `<img src="${data.photo_preview_url || data.photo_url}" alt="Foto" style="width: 100%; height: 100%; object-fit: cover;" id="tp-photo-img" />`
+                  ? `<img src="${escAttr(data.photo_preview_url || data.photo_url)}" alt="Foto" style="width: 100%; height: 100%; object-fit: cover;" id="tp-photo-img" />`
                   : `<span style="font-size: 1.5rem; color: var(--ael-muted);" id="tp-photo-placeholder">👤</span>`
               }
             </div>
@@ -1464,6 +1474,20 @@ function buildPeriodFromInputs(startMonth, endMonth, isCurrent) {
     return startFmt ? `${startFmt} até o momento` : 'Até o momento'
   }
   return `${startFmt} a ${endFmt}`
+}
+
+function jobNotFoundState() {
+  return `
+    <div class="section">
+      <div class="container">
+        <div class="empty-state">
+          <h3>Vaga não encontrada</h3>
+          <p>Esta vaga pode ter sido encerrada ou removida.</p>
+          <a href="#/" class="btn btn-primary">Ver outras vagas</a>
+        </div>
+      </div>
+    </div>
+  `
 }
 
 function escHtml(s) {

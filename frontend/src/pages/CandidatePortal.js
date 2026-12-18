@@ -617,7 +617,7 @@ function renderPortalDashboard(appEl, cand, departments, jobsList = []) {
                 <div style="position: relative; width: 56px; height: 56px; flex-shrink: 0;">
                   ${
                     cand.photo_url
-                      ? `<img src="${cand.photo_url}" alt="${escAttr(cand.full_name)}" style="width: 56px; height: 56px; border-radius: 50%; object-fit: cover; border: 2.5px solid var(--ael-green-base); box-shadow: 0 4px 12px rgba(0,0,0,0.08);" id="portal-avatar-img" />`
+                      ? `<img src="${escAttr(cand.photo_url)}" alt="${escAttr(cand.full_name)}" style="width: 56px; height: 56px; border-radius: 50%; object-fit: cover; border: 2.5px solid var(--ael-green-base); box-shadow: 0 4px 12px rgba(0,0,0,0.08);" id="portal-avatar-img" />`
                       : `<div style="width: 56px; height: 56px; border-radius: 50%; background: var(--ael-green-base); color: #ffffff; display: flex; align-items: center; justify-content: center; font-size: 1.375rem; font-weight: 800; border: 2.5px solid var(--ael-green-base);" id="portal-avatar-initials">
                           ${(cand.first_name || 'C').charAt(0).toUpperCase()}
                         </div>`
@@ -816,7 +816,7 @@ function renderPortalDashboard(appEl, cand, departments, jobsList = []) {
                         </div>
 
                         <div style="display: flex; gap: 0.5rem; align-items: center;">
-                          <a href="#/jobs/${jobId}" class="btn btn-sm btn-outline">
+                          <a href="#/jobs/${escAttr(jobId)}" class="btn btn-sm btn-outline">
                             Ver Detalhes
                           </a>
                           ${
@@ -827,7 +827,7 @@ function renderPortalDashboard(appEl, cand, departments, jobsList = []) {
                             </span>
                           `
                               : `
-                            <button type="button" class="btn btn-sm btn-primary portal-quick-apply-btn" data-job-id="${jobId}" data-job-title="${escAttr(j.title)}" data-job-dept="${escAttr(j.department || j.departmentName || '')}">
+                            <button type="button" class="btn btn-sm btn-primary portal-quick-apply-btn" data-job-id="${escAttr(jobId)}" data-job-title="${escAttr(j.title)}" data-job-dept="${escAttr(j.department || j.departmentName || '')}">
                               <span>⚡ Candidatar-se</span>
                             </button>
                           `
@@ -860,7 +860,7 @@ function renderPortalDashboard(appEl, cand, departments, jobsList = []) {
                   <div style="width: 76px; height: 76px; border-radius: 50%; overflow: hidden; flex-shrink: 0; border: 2.5px solid var(--ael-green-base); background: #ffffff; display: flex; align-items: center; justify-content: center; box-shadow: 0 4px 12px rgba(0,0,0,0.06);">
                     ${
                       cand.photo_url
-                        ? `<img src="${cand.photo_url}" alt="Foto de Perfil" id="edit-photo-preview" style="width: 100%; height: 100%; object-fit: cover;" />`
+                        ? `<img src="${escAttr(cand.photo_url)}" alt="Foto de Perfil" id="edit-photo-preview" style="width: 100%; height: 100%; object-fit: cover;" />`
                         : `<span id="edit-photo-preview-placeholder" style="font-size: 2rem; color: var(--ael-muted);">👤</span>`
                     }
                   </div>

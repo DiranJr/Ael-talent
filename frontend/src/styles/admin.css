@@ -1137,3 +1137,38 @@
     min-width: 100% !important;
   }
 }
+
+/* ─── Formulário de Vaga (AdminJobForm) ───────────────────────── */
+.job-form-body {
+  padding: 2rem;
+}
+
+.job-form-grid-2,
+.job-form-grid-4 {
+  display: grid;
+  gap: 1.25rem;
+}
+
+.job-form-grid-2 {
+  grid-template-columns: 1fr 1fr;
+}
+
+.job-form-grid-4 {
+  grid-template-columns: 1.2fr 1.2fr 0.6fr 0.6fr;
+}
+
+@media (max-width: 600px) {
+  .job-form-body {
+    padding: 1.25rem 1rem;
+  }
+
+  .job-form-grid-2 {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+
+  .job-form-grid-4 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0 0.875rem;
+  }
+}

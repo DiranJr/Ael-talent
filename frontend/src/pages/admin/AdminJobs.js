@@ -6,6 +6,7 @@ import { adminDeleteJob, adminGetJobs, adminToggleJobStatus, getAdminUser, isSes
 import { bindAdminLayoutEvents, renderAdminLayout } from '../../components/AdminLayout.js'
 import { openShareJobModal } from '../../components/ShareJobModal.js'
 import { showToast } from '../../components/Toast.js'
+import { isJobPublished } from '../../utils/jobs.js'
 
 export async function renderAdminJobs(params, appEl) {
   const currentUser = getAdminUser() || {}
@@ -49,7 +50,7 @@ export async function renderAdminJobs(params, appEl) {
     <div style="display: flex; justify-content: space-between; align-items: center; gap: 1rem; margin-bottom: 1.5rem; flex-wrap: wrap;">
       <div style="display: flex; gap: 0.5rem; flex-wrap: wrap; align-items: center;">
         <button class="btn btn-sm btn-dark job-filter-btn active" data-status="">Todas (${jobsData.length})</button>
-        ${myJobsCount > 0 ? `<button class="btn btn-sm btn-outline job-recruiter-filter-btn" data-recruiter="${currentUser.user_id}">⭐ Minhas Vagas (${myJobsCount})</button>` : ''}
+        ${myJobsCount > 0 ? `<button class="btn btn-sm btn-outline job-recruiter-filter-btn" data-recruiter="${escHtml(currentUser.user_id)}">⭐ Minhas Vagas (${myJobsCount})</button>` : ''}
         <button class="btn btn-sm btn-outline job-filter-btn" data-status="active">Publicadas</button>
         <button class="btn btn-sm btn-outline job-filter-btn" data-status="hold">Pausadas</button>
         <button class="btn btn-sm btn-outline job-filter-btn" data-status="closed">Encerradas</button>
@@ -161,13 +162,13 @@ function renderJobsRows(jobs, currentUser) {
     .map((job) => {
       const isClosed = job.status === 'Closed' || job.status === 'Canceled'
       const isHold = job.status === 'On Hold'
-      const isPublic = !isClosed && !isHold && (job.status === 'Active-Share' || job.public === 1)
+      const isPublic = !isClosed && !isHold && isJobPublished(job)
       const statusLabel = isClosed ? 'Encerrada' : isHold ? 'Pausada' : isPublic ? 'Publicada' : job.status
       const statusPillClass = isPublic ? 'green' : isHold ? 'amber' : 'gray'
       const isMyJob = job.recruiter_id === currentUser?.user_id
 
       return `
-      <tr data-id="${job.joborder_id}">
+      <tr data-id="${escHtml(job.joborder_id)}">
         <td>
           <div style="font-weight: 700; color: var(--ael-ink); font-size: 0.9375rem; line-height: 1.35;">${escHtml(job.title)}</div>
           <div style="font-size: 0.75rem; color: var(--ael-muted); margin-top: 3px;">${escHtml(job.type || 'CLT')} · Criada em ${formatDate(job.date_created)}</div>
@@ -188,28 +189,28 @@ function renderJobsRows(jobs, currentUser) {
         </td>
         <td style="text-align: center;">
           <div style="font-weight: 700; font-size: 0.9375rem; color: var(--ael-green-base);">
-            ${job.total_applicants || 0}
-            ${job.new_applicants > 0 ? `<span style="font-size:0.6875rem;background:var(--ael-green-accent);color:var(--ael-dark-surface);font-weight:800;padding:1px 5px;border-radius:999px;margin-left:4px;">${job.new_applicants} novos</span>` : ''}
+            ${Number(job.total_applicants) || 0}
+            ${Number(job.new_applicants) > 0 ? `<span style="font-size:0.6875rem;background:var(--ael-green-accent);color:var(--ael-dark-surface);font-weight:800;padding:1px 5px;border-radius:999px;margin-left:4px;">${Number(job.new_applicants)} novos</span>` : ''}
           </div>
         </td>
         <td style="text-align: center;">
-          <span class="status-pill ${statusPillClass}">${statusLabel}</span>
+          <span class="status-pill ${statusPillClass}">${escHtml(statusLabel)}</span>
         </td>
         <td style="padding-left: 0; text-align: right;">
           <div style="display: inline-flex; gap: 0.35rem; align-items: center; justify-content: flex-end; flex-wrap: wrap;">
             <!-- Botão Ver Candidatos -->
-            <a href="#/admin/candidates?joborder_id=${job.joborder_id}" class="admin-action-btn primary" title="Ver candidatos inscritos nesta vaga">
+            <a href="#/admin/candidates?joborder_id=${escHtml(job.joborder_id)}" class="admin-action-btn primary" title="Ver candidatos inscritos nesta vaga">
               👥 Candidatos
             </a>
 
             <!-- Botão Editar -->
-            <a href="#/admin/jobs/${job.joborder_id}/edit" class="admin-action-btn job-edit-btn" title="Editar informações da vaga">
+            <a href="#/admin/jobs/${escHtml(job.joborder_id)}/edit" class="admin-action-btn job-edit-btn" title="Editar informações da vaga">
               <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z"/><path d="m15 5 4 4"/></svg>
               <span>Editar</span>
             </a>
 
             <!-- Botão Compartilhar -->
-            <button type="button" class="admin-action-btn btn-share job-share-btn" data-id="${job.joborder_id}" title="Compartilhar vaga e gerar links de candidatura">
+            <button type="button" class="admin-action-btn btn-share job-share-btn" data-id="${escHtml(job.joborder_id)}" title="Compartilhar vaga e gerar links de candidatura">
               <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><line x1="8.59" y1="13.51" x2="15.42" y2="17.49"/><line x1="15.41" y1="6.51" x2="8.59" y2="10.49"/></svg>
               <span>Compartilhar</span>
             </button>
@@ -218,7 +219,7 @@ function renderJobsRows(jobs, currentUser) {
             ${
               isClosed
                 ? `
-              <button type="button" class="admin-action-btn btn-publish job-action-btn" data-action="reopen" data-id="${job.joborder_id}" title="Reabrir e publicar vaga no mural">
+              <button type="button" class="admin-action-btn btn-publish job-action-btn" data-action="reopen" data-id="${escHtml(job.joborder_id)}" title="Reabrir e publicar vaga no mural">
                 🔄 Reabrir
               </button>
             `
@@ -226,18 +227,18 @@ function renderJobsRows(jobs, currentUser) {
               ${
                 isPublic
                   ? `
-                <button type="button" class="admin-action-btn job-action-btn" data-action="pause" data-id="${job.joborder_id}" title="Pausar vaga (ocultar temporariamente do portal)">
+                <button type="button" class="admin-action-btn job-action-btn" data-action="pause" data-id="${escHtml(job.joborder_id)}" title="Pausar vaga (ocultar temporariamente do portal)">
                   ⏸ Pausar
                 </button>
               `
                   : `
-                <button type="button" class="admin-action-btn btn-publish job-action-btn" data-action="publish" data-id="${job.joborder_id}" title="Publicar no portal de carreiras">
+                <button type="button" class="admin-action-btn btn-publish job-action-btn" data-action="publish" data-id="${escHtml(job.joborder_id)}" title="Publicar no portal de carreiras">
                   ▶ Publicar
                 </button>
               `
               }
 
-              <button type="button" class="admin-action-btn btn-warning job-action-btn" data-action="close" data-id="${job.joborder_id}" title="Encerrar processo seletivo desta vaga">
+              <button type="button" class="admin-action-btn btn-warning job-action-btn" data-action="close" data-id="${escHtml(job.joborder_id)}" title="Encerrar processo seletivo desta vaga">
                 🔒 Encerrar
               </button>
             `
@@ -247,7 +248,7 @@ function renderJobsRows(jobs, currentUser) {
             ${
               isAdmin
                 ? `
-              <button type="button" class="btn-icon btn-danger-icon job-delete-btn" data-id="${job.joborder_id}" data-title="${escHtml(job.title)}" title="Excluir vaga permanentemente">
+              <button type="button" class="btn-icon btn-danger-icon job-delete-btn" data-id="${escHtml(job.joborder_id)}" data-title="${escHtml(job.title)}" title="Excluir vaga permanentemente">
                 <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>
               </button>
             `
@@ -270,7 +271,7 @@ function bindJobsEvents(appEl, jobsData, currentUser) {
     let filtered = jobsData
 
     if (currentStatus) {
-      if (currentStatus === 'active') filtered = filtered.filter((j) => j.status === 'Active-Share' || j.public === 1)
+      if (currentStatus === 'active') filtered = filtered.filter((j) => isJobPublished(j))
       else if (currentStatus === 'hold') filtered = filtered.filter((j) => j.status === 'On Hold')
       else if (currentStatus === 'closed')
         filtered = filtered.filter((j) => j.status === 'Closed' || j.status === 'Canceled')

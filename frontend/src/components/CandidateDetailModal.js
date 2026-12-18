@@ -1,4 +1,4 @@
-import { adminGetTalentPoolCandidateDetail, openAdminAttachment } from '../api.js'
+import { adminGetTalentPoolCandidateDetail, isSessionInterrupted, openAdminAttachment } from '../api.js'
 import { showToast } from './Toast.js'
 
 /**
@@ -6,7 +6,7 @@ import { showToast } from './Toast.js'
  */
 export function renderViewCandidateButton(candidateId, title = 'Ver Perfil Completo') {
   return `
-    <button type="button" class="btn-icon view-detail-btn" data-id="${candidateId}" title="${title}">
+    <button type="button" class="btn-icon view-detail-btn" data-id="${escAttr(candidateId)}" title="${escAttr(title)}">
       <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
     </button>
   `
@@ -56,9 +56,13 @@ export function renderCandidateDetailHtml(c) {
       <div style="width: 68px; height: 68px; border-radius: 50%; overflow: hidden; flex-shrink: 0; border: 2.5px solid var(--ael-green-base); background: #ffffff; display: flex; align-items: center; justify-content: center; box-shadow: 0 4px 12px rgba(0,0,0,0.06);">
         ${
           c.photo_url
-            ? `<img src="${c.photo_url}" alt="${escAttr(c.full_name)}" style="width: 100%; height: 100%; object-fit: cover;" />`
+            ? `<img src="${escAttr(c.photo_url)}" alt="${escAttr(c.full_name)}" style="width: 100%; height: 100%; object-fit: cover;" />`
             : `<div style="width: 100%; height: 100%; background: var(--ael-green-base); color: #ffffff; display: flex; align-items: center; justify-content: center; font-weight: 800; font-size: 1.5rem;">
-                ${(c.first_name || 'C').charAt(0).toUpperCase()}
+                ${escHtml(
+                  String(c.first_name || 'C')
+                    .charAt(0)
+                    .toUpperCase()
+                )}
               </div>`
         }
       </div>
@@ -98,7 +102,7 @@ export function renderCandidateDetailHtml(c) {
           <div style="font-weight: 700; font-size: 0.875rem; color: var(--ael-ink);">Currículo Anexado</div>
           <div style="font-size: 0.75rem; color: var(--ael-muted);">${escHtml(c.original_filename || atts[0]?.original_filename || 'Documento do Candidato')}</div>
         </div>
-        <button type="button" class="btn btn-sm btn-primary js-open-attachment" data-attachment-id="${mainAttachmentId}" style="gap: 0.35rem; font-size: 0.75rem; padding: 0.35rem 0.75rem;">
+        <button type="button" class="btn btn-sm btn-primary js-open-attachment" data-attachment-id="${escAttr(mainAttachmentId)}" style="gap: 0.35rem; font-size: 0.75rem; padding: 0.35rem 0.75rem;">
           📄 Abrir / Baixar
         </button>
       </div>
@@ -256,6 +260,7 @@ export function bindCandidateDetailModalEvents(containerEl, modalId = 'cand-deta
         try {
           await openAdminAttachment(attId)
         } catch (err) {
+          if (isSessionInterrupted(err)) return
           showToast({ title: 'Erro', message: err.message || 'Não foi possível abrir o currículo.', type: 'error' })
         }
       }

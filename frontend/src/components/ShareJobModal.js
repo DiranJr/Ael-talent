@@ -5,13 +5,27 @@
  * copiar posts formatados e baixar QR Code para canteiros de obra/murais.
  */
 
+import { isJobPublished, parseJobId } from '../utils/jobs.js'
 import { generateQRCodeSVG } from '../utils/qrcode.js'
 import { showToast } from './Toast.js'
 
 let modalRootEl = null
+let closeActiveModal = null
+
+// Sessões do navegador: login/logout em outra aba fecha o modal aberto
+const SESSION_STORAGE_KEYS = new Set(['ael_admin_token', 'ael_candidate_token'])
+
+/** Fecha o modal, se estiver aberto (troca de tela ou de sessão) */
+export function closeShareJobModal() {
+  closeActiveModal?.()
+}
 
 export function openShareJobModal(job) {
   if (!job) return
+  // Links só com ID numérico de vaga
+  const jobId = parseJobId(job.joborder_id ?? job.id)
+  if (!jobId) return
+  closeShareJobModal()
 
   if (!modalRootEl) {
     modalRootEl = document.createElement('div')
@@ -19,7 +33,6 @@ export function openShareJobModal(job) {
     document.body.appendChild(modalRootEl)
   }
 
-  const jobId = job.joborder_id || job.id
   const title = job.title || 'Vaga Sem Título'
   const department = job.department_name || job.department || 'Geral'
   const location = [job.city, job.state].filter(Boolean).join(' - ') || 'Parauapebas - PA'
@@ -27,7 +40,7 @@ export function openShareJobModal(job) {
 
   const isClosed = job.status === 'Closed' || job.status === 'Canceled'
   const isHold = job.status === 'On Hold'
-  const isPublic = !isClosed && !isHold && (job.status === 'Active-Share' || job.public === 1)
+  const isPublic = !isClosed && !isHold && isJobPublished(job)
 
   // Geração de links normalizados
   const baseHref = window.location.href.split('#')[0].replace(/\/$/, '')
@@ -288,13 +301,24 @@ function bindShareModalEvents(rootEl, job, jobUrl, socialPost) {
   function closeModal() {
     rootEl.innerHTML = ''
     document.removeEventListener('keydown', handleKeyDown)
+    window.removeEventListener('hashchange', closeModal)
+    window.removeEventListener('storage', handleStorage)
+    if (closeActiveModal === closeModal) closeActiveModal = null
   }
 
   function handleKeyDown(e) {
     if (e.key === 'Escape') closeModal()
   }
 
+  function handleStorage(e) {
+    if (e.key === null || SESSION_STORAGE_KEYS.has(e.key)) closeModal()
+  }
+
+  closeActiveModal = closeModal
   document.addEventListener('keydown', handleKeyDown)
+  // O modal fica em document.body: não pode sobreviver à troca de tela ou de sessão
+  window.addEventListener('hashchange', closeModal)
+  window.addEventListener('storage', handleStorage)
 
   // Fechar ao clicar no X ou Concluído
   rootEl.querySelector('#share-modal-close-btn')?.addEventListener('click', closeModal)

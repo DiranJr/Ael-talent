@@ -142,18 +142,18 @@ function renderDeptRows(departments) {
   return departments
     .map(
       (d) => `
-    <tr data-id="${d.company_department_id}">
+    <tr data-id="${escAttr(d.company_department_id)}">
       <td>
         <div style="font-weight: 700; color: var(--ael-ink); font-size: 0.9375rem;">${escHtml(d.name)}</div>
       </td>
       <td>
         <span class="badge ${d.total_jobs > 0 ? 'badge-green' : 'badge-dark'}">
-          ${d.total_jobs} vaga${d.total_jobs !== 1 ? 's' : ''}
+          ${Number(d.total_jobs) || 0} vaga${Number(d.total_jobs) !== 1 ? 's' : ''}
         </span>
       </td>
       <td>
         <div class="table-actions" style="justify-content: flex-end;">
-          <button class="btn-icon danger delete-dept-btn" data-id="${d.company_department_id}" data-name="${escAttr(d.name)}" title="Excluir departamento">
+          <button class="btn-icon danger delete-dept-btn" data-id="${escAttr(d.company_department_id)}" data-name="${escAttr(d.name)}" title="Excluir departamento">
             <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>
           </button>
         </div>
@@ -176,6 +176,7 @@ function bindDeptEvents(appEl, initialDepts) {
       document.getElementById('admin-dept-tbody').innerHTML = renderDeptRows(res.departments || [])
       bindDeleteEvents()
     } catch (err) {
+      if (isSessionInterrupted(err)) return
       showToast({ title: 'Erro', message: err.message, type: 'error' })
     }
   }
@@ -193,6 +194,7 @@ function bindDeptEvents(appEl, initialDepts) {
             showToast({ title: 'Departamento Excluído', message: `Área "${name}" removida.`, type: 'success' })
             reload()
           } catch (err) {
+            if (isSessionInterrupted(err)) return
             showToast({ title: 'Erro', message: err.message, type: 'error' })
             b.disabled = false
           }
@@ -219,6 +221,7 @@ function bindDeptEvents(appEl, initialDepts) {
       nameInput.value = ''
       reload()
     } catch (err) {
+      if (isSessionInterrupted(err)) return
       showToast({ title: 'Erro', message: err.message, type: 'error' })
     } finally {
       btn.disabled = false

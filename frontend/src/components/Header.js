@@ -11,7 +11,9 @@ export function renderHeader() {
     const candToken = getCandidateToken()
     const candUser = getCandidateUser()
     const candLabel =
-      candToken && candUser?.name ? `Minha Área (${candUser.name.split(' ')[0]}) 👤` : 'Área do Candidato 👤'
+      candToken && candUser?.name
+        ? `Minha Área (${escHtml(String(candUser.name).split(' ')[0])}) 👤`
+        : 'Área do Candidato 👤'
 
     return `
     <a class="sr-only skip-link" href="#main-content">Ir para o conteúdo</a>
@@ -99,4 +101,12 @@ export function renderHeader() {
       window.removeEventListener('ael:candidate-session', updateActive)
     },
   }
+}
+
+function escHtml(s) {
+  return String(s ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
 }

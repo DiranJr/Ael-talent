@@ -9,6 +9,7 @@ import {
   adminGetJob,
   adminGetUsers,
   adminUpdateJob,
+  getAdminToken,
   getAdminUser,
   isSessionInterrupted,
 } from '../../api.js'
@@ -16,6 +17,7 @@ import { bindAdminLayoutEvents, renderAdminLayout } from '../../components/Admin
 import { openShareJobModal } from '../../components/ShareJobModal.js'
 import { showToast } from '../../components/Toast.js'
 import { navigate } from '../../router.js'
+import { isJobPublished, parseJobId } from '../../utils/jobs.js'
 
 const JOB_TYPES = [
   ['Full Time', 'CLT / Efetivo (Full Time)'],
@@ -24,12 +26,21 @@ const JOB_TYPES = [
   ['Temporário', 'Temporário / Obra'],
 ]
 
-export async function renderAdminJobForm({ id }, appEl) {
-  const isEditing = Boolean(id)
+export async function renderAdminJobForm({ id: rawId }, appEl) {
+  // null vem da nova tentativa em "Nova Vaga" (id já normalizado): não é edição
+  const isEditing = rawId !== undefined && rawId !== null
+  // ID da URL só segue adiante se for numérico
+  const id = isEditing ? parseJobId(rawId) : null
   let existingJob = null
   let departments = []
   let recruiters = []
   const layoutOptions = { title: isEditing ? 'Editar Vaga' : 'Nova Vaga', activeRoute: '/admin/jobs' }
+
+  if (isEditing && !id) {
+    appEl.innerHTML = renderAdminLayout(renderNotFound(), layoutOptions)
+    bindAdminLayoutEvents(appEl)
+    return
+  }
 
   try {
     const [deptRes, usersRes, jobRes] = await Promise.all([
@@ -53,11 +64,13 @@ export async function renderAdminJobForm({ id }, appEl) {
     // Nunca abrir o formulário vazio: salvar sobrescreveria a vaga com dados em branco
     appEl.innerHTML = renderAdminLayout(renderLoadError(err, isEditing), layoutOptions)
     bindAdminLayoutEvents(appEl)
-    appEl.querySelector('#job-form-retry-btn')?.addEventListener('click', (e) => {
+    // A nova tentativa monta o formulário aqui mesmo: a limpeza dela fica com esta tela
+    let retryCleanup = null
+    appEl.querySelector('#job-form-retry-btn')?.addEventListener('click', async (e) => {
       e.currentTarget.disabled = true
-      renderAdminJobForm({ id }, appEl)
+      retryCleanup = await renderAdminJobForm({ id }, appEl)
     })
-    return
+    return () => retryCleanup?.()
   }
 
   const job = existingJob || {
@@ -74,7 +87,7 @@ export async function renderAdminJobForm({ id }, appEl) {
     public: 1,
   }
 
-  const isPublicChecked = job.status === 'Active-Share' || job.public === 1
+  const isPublicChecked = isJobPublished(job)
   const currentRecruiterId = job.recruiter_id ? String(job.recruiter_id) : ''
   const recruiterOptions = recruiters.filter((u) => u.is_active || String(u.user_id) === currentRecruiterId)
   const isRecruiterListed = recruiterOptions.some((u) => String(u.user_id) === currentRecruiterId)
@@ -93,7 +106,7 @@ export async function renderAdminJobForm({ id }, appEl) {
       <div class="data-card">
         <div class="data-card-header" style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 0.75rem;">
           <div>
-            <div class="data-card-title">${isEditing ? `Editar Vaga #${id}` : 'Cadastrar Nova Oportunidade'}</div>
+            <div class="data-card-title">${isEditing ? `Editar Vaga #${escHtml(id)}` : 'Cadastrar Nova Oportunidade'}</div>
             <span style="font-size: 0.8125rem; color: var(--ael-muted);">Preencha os dados da oportunidade</span>
           </div>
           ${
@@ -108,7 +121,7 @@ export async function renderAdminJobForm({ id }, appEl) {
           }
         </div>
 
-        <form id="admin-job-form" style="padding: 2rem;">
+        <form id="admin-job-form" class="job-form-body">
           <!-- TÍTULO -->
           <div class="form-group">
             <label class="form-label" for="job-title">Título da Vaga *</label>
@@ -125,7 +138,7 @@ export async function renderAdminJobForm({ id }, appEl) {
           </div>
 
           <!-- GRID: DEPARTAMENTO + RECRUTADOR -->
-          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 1.25rem;">
+          <div class="job-form-grid-2">
             <div class="form-group">
               <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.5rem;">
                 <label class="form-label" style="margin-bottom: 0;" for="job-department">Departamento / Área *</label>
@@ -138,7 +151,7 @@ export async function renderAdminJobForm({ id }, appEl) {
                 ${departments
                   .map(
                     (d) => `
-                  <option value="${d.company_department_id}" ${String(d.company_department_id) === String(job.company_department_id) ? 'selected' : ''}>
+                  <option value="${escAttr(d.company_department_id)}" ${String(d.company_department_id) === String(job.company_department_id) ? 'selected' : ''}>
                     ${escHtml(d.name)}
                   </option>
                 `
@@ -159,7 +172,7 @@ export async function renderAdminJobForm({ id }, appEl) {
                 ${recruiterOptions
                   .map(
                     (u) => `
-                  <option value="${u.user_id}" ${String(u.user_id) === currentRecruiterId ? 'selected' : ''}>
+                  <option value="${escAttr(u.user_id)}" ${String(u.user_id) === currentRecruiterId ? 'selected' : ''}>
                     ${escHtml(u.full_name)} (${escHtml(u.role)})
                   </option>
                 `
@@ -171,7 +184,7 @@ export async function renderAdminJobForm({ id }, appEl) {
           </div>
 
           <!-- GRID: REGIME, CIDADE, ESTADO, VAGAS -->
-          <div style="display: grid; grid-template-columns: 1.2fr 1.2fr 0.6fr 0.6fr; gap: 1.25rem;">
+          <div class="job-form-grid-4">
             <div class="form-group">
               <label class="form-label" for="job-type">Regime de Contratação</label>
               <select id="job-type" name="type" class="form-control">
@@ -222,7 +235,7 @@ export async function renderAdminJobForm({ id }, appEl) {
                 min="1"
                 max="9999"
                 class="form-control"
-                value="${job.openings || 1}"
+                value="${escAttr(job.openings || 1)}"
                 required
               />
             </div>
@@ -298,13 +311,25 @@ export async function renderAdminJobForm({ id }, appEl) {
   appEl.innerHTML = renderAdminLayout(content, layoutOptions)
 
   bindAdminLayoutEvents(appEl)
-  bindFormEvents(appEl, { isEditing, id, job })
+  // Limpeza chamada pelo router ao sair desta tela (inclusive na troca de sessão)
+  return bindFormEvents(appEl, { isEditing, id, job })
 }
 
 function getStatusLabel(job) {
   if (job.status === 'Closed' || job.status === 'Canceled') return 'Encerrada'
   if (job.status === 'On Hold') return 'Pausada'
-  return job.status === 'Active-Share' || job.public === 1 ? 'Publicada' : job.status
+  return isJobPublished(job) ? 'Publicada' : job.status
+}
+
+function renderNotFound() {
+  return `
+    <div class="empty-state" role="alert">
+      <div class="empty-state-icon">⚠️</div>
+      <h3>Vaga não encontrada</h3>
+      <p>O endereço desta vaga é inválido. Volte para a lista e escolha a vaga novamente.</p>
+      <a href="#/admin/jobs" class="btn btn-outline" style="margin-top: 1.25rem;">Voltar para Vagas</a>
+    </div>
+  `
 }
 
 function renderLoadError(err, isEditing) {
@@ -354,8 +379,9 @@ function buildUpdatePayload(values, initialValues, job) {
 }
 
 // ─── Rascunho de sessão expirada ───────────────────────────────
-// Se a sessão vencer ao salvar, o que foi digitado fica guardado nesta aba e é
-// devolvido ao mesmo usuário quando ele reabrir o mesmo formulário.
+// Se a sessão vencer ao salvar, ou terminar/trocar com o formulário aberto (ex.:
+// logout em outra aba), o que foi digitado fica guardado nesta aba e é devolvido
+// ao mesmo usuário quando ele reabrir o mesmo formulário.
 const DRAFT_KEY = 'ael_admin_job_draft'
 const FIELD_IDS = {
   title: 'job-title',
@@ -406,8 +432,13 @@ function bindFormEvents(appEl, { isEditing, id, job }) {
   const slider = isPublicToggle?.nextElementSibling
   const initialValues = readFormValues()
   const userId = getAdminUser()?.user_id
+  const sessionToken = getAdminToken()
   const jobId = isEditing ? String(id) : 'new'
+  let isDraftSaved = false
   restoreDraft(userId, jobId)
+
+  const getChangedValues = () =>
+    Object.fromEntries(Object.entries(readFormValues()).filter(([f, v]) => v !== initialValues[f]))
 
   if (isPublicToggle && slider) {
     const updateSlider = () => {
@@ -468,7 +499,8 @@ function bindFormEvents(appEl, { isEditing, id, job }) {
     } catch (err) {
       if (err.status === 401) {
         const changed = Object.fromEntries(Object.entries(values).filter(([f, v]) => v !== initialValues[f]))
-        if (saveDraft({ userId, jobId, changed })) {
+        isDraftSaved = saveDraft({ userId, jobId, changed })
+        if (isDraftSaved) {
           showToast({
             title: 'Suas alterações foram guardadas',
             message: 'Depois de entrar, abra este formulário novamente para recuperá-las.',
@@ -482,6 +514,30 @@ function bindFormEvents(appEl, { isEditing, id, job }) {
       submitBtn.querySelector('span').textContent = isEditing ? 'Salvar Alterações' : 'Criar e Publicar Vaga'
     }
   })
+
+  // Ao sair da tela: se a sessão de quem digitou terminou ou foi trocada, guarda
+  // o que não foi salvo. O rascunho leva o usuário que digitou e só volta para ele.
+  return () => {
+    if (isDraftSaved || !userId || getAdminToken() === sessionToken) return
+    if (!form?.isConnected) return
+    let changed = {}
+    try {
+      changed = getChangedValues()
+    } catch {
+      return
+    }
+    if (!Object.keys(changed).length) return
+    isDraftSaved = saveDraft({ userId, jobId, changed })
+    // Mesmo usuário com nova sessão: a tela é reaberta e recupera o rascunho na hora
+    const isSameUserBack = getAdminToken() && getAdminUser()?.user_id === userId
+    if (isDraftSaved && !isSameUserBack) {
+      showToast({
+        title: 'Suas alterações foram guardadas',
+        message: 'A sessão foi encerrada com a vaga aberta. Entre novamente e abra este formulário para recuperá-las.',
+        type: 'info',
+      })
+    }
+  }
 }
 
 function escHtml(s) {

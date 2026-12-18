@@ -107,7 +107,8 @@ export async function renderAdminLogin(params, appEl) {
     try {
       await adminLogin(username, password)
       showToast({ title: 'Bem-vindo!', message: 'Login efetuado com sucesso.', type: 'success' })
-      navigate('/admin')
+      // Se o usuário já saiu da tela durante o login, não o puxa de volta
+      if (appEl.isConnected) navigate('/admin')
     } catch (err) {
       showToast({ title: 'Erro de login', message: err.message || 'Credenciais inválidas.', type: 'error' })
       btn.disabled = false

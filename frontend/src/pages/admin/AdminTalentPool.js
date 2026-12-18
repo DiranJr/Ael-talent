@@ -39,12 +39,16 @@ export async function renderAdminTalentPool(params, appEl) {
     interestAreas = filtersRes.interest_areas || []
   } catch (err) {
     if (!appEl.isConnected || isSessionInterrupted(err)) return
+    // A nova tentativa monta a tela aqui mesmo: a limpeza dela fica com esta tela
+    let retryCleanup = null
     renderAdminLoadError(appEl, err, {
       title: 'Banco de Talentos',
       activeRoute: '/admin/talent-pool',
-      onRetry: () => renderAdminTalentPool(params, appEl),
+      onRetry: async () => {
+        retryCleanup = await renderAdminTalentPool(params, appEl)
+      },
     })
-    return
+    return () => retryCleanup?.()
   }
   if (!appEl.isConnected) return
 
@@ -191,7 +195,8 @@ export async function renderAdminTalentPool(params, appEl) {
   })
 
   bindAdminLayoutEvents(appEl)
-  bindTalentPoolEvents(appEl, candidates, jobs)
+  // Limpeza chamada pelo router ao sair desta tela
+  return bindTalentPoolEvents(appEl, candidates, jobs)
 }
 
 function renderCandidatesRows(candidates) {
@@ -208,13 +213,13 @@ function renderCandidatesRows(candidates) {
   return candidates
     .map((c) => {
       return `
-      <tr data-id="${c.candidate_id}">
+      <tr data-id="${escAttr(c.candidate_id)}">
         <td>
           <div style="display: flex; align-items: center; gap: 0.75rem;">
             <div style="width: 42px; height: 42px; border-radius: 50%; overflow: hidden; flex-shrink: 0; border: 1.5px solid var(--ael-line); background: #ffffff; display: flex; align-items: center; justify-content: center; box-shadow: 0 2px 6px rgba(0,0,0,0.04);">
               ${
                 c.photo_url
-                  ? `<img src="${c.photo_url}" alt="${escAttr(c.full_name)}" style="width: 100%; height: 100%; object-fit: cover;" />`
+                  ? `<img src="${escAttr(c.photo_url)}" alt="${escAttr(c.full_name)}" style="width: 100%; height: 100%; object-fit: cover;" />`
                   : `<div style="width: 100%; height: 100%; background: rgba(0, 91, 58, 0.12); color: var(--ael-green-dark); display: flex; align-items: center; justify-content: center; font-weight: 800; font-size: 0.9375rem;">
                       ${(c.first_name || 'C').charAt(0).toUpperCase()}
                     </div>`
@@ -284,7 +289,7 @@ function renderCandidatesRows(candidates) {
             ${
               c.whatsapp_link
                 ? `
-              <a href="${c.whatsapp_link}" target="_blank" class="btn-icon whatsapp" title="Conversar no WhatsApp (${escAttr(c.phone)})">
+              <a href="${escAttr(c.whatsapp_link)}" target="_blank" class="btn-icon whatsapp" title="Conversar no WhatsApp (${escAttr(c.phone)})">
                 <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg>
               </a>`
                 : ''
@@ -293,17 +298,17 @@ function renderCandidatesRows(candidates) {
             ${
               c.attachment_id
                 ? `
-              <button type="button" class="btn-icon js-open-attachment" data-attachment-id="${c.attachment_id}" title="Baixar Currículo">
+              <button type="button" class="btn-icon js-open-attachment" data-attachment-id="${escAttr(c.attachment_id)}" title="Baixar Currículo">
                 <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/></svg>
               </button>`
                 : ''
             }
 
-            <button type="button" class="btn-icon view-detail-btn" data-id="${c.candidate_id}" title="Ver Perfil Completo">
+            <button type="button" class="btn-icon view-detail-btn" data-id="${escAttr(c.candidate_id)}" title="Ver Perfil Completo">
               <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
             </button>
 
-            <button type="button" class="btn btn-sm btn-primary assign-job-btn" data-id="${c.candidate_id}" data-name="${escAttr(c.full_name)}" data-area="${escAttr(c.interest_area || '')}" style="padding: 0.35rem 0.65rem; font-size: 0.75rem; gap: 0.25rem;">
+            <button type="button" class="btn btn-sm btn-primary assign-job-btn" data-id="${escAttr(c.candidate_id)}" data-name="${escAttr(c.full_name)}" data-area="${escAttr(c.interest_area || '')}" style="padding: 0.35rem 0.65rem; font-size: 0.75rem; gap: 0.25rem;">
               <span>+ Vaga</span>
             </button>
           </div>
@@ -333,7 +338,10 @@ function bindTalentPoolEvents(appEl, initialCandidates, jobs) {
   const expSelect = document.getElementById('tp-filter-exp')
   const eduSelect = document.getElementById('tp-filter-edu')
 
+  // Só a resposta da busca mais recente atualiza a lista (filtros trocados em sequência)
+  let refetchSeq = 0
   async function refetch() {
+    const seq = ++refetchSeq
     try {
       const res = await adminGetTalentPool({
         search: searchInput?.value || '',
@@ -341,12 +349,14 @@ function bindTalentPoolEvents(appEl, initialCandidates, jobs) {
         experience: expSelect?.value || '',
         education: eduSelect?.value || '',
       })
+      if (seq !== refetchSeq || !appEl.isConnected) return
       candidates = res.candidates || []
-      const tbody = document.getElementById('tp-tbody')
-      const countEl = document.getElementById('tp-count')
+      const tbody = appEl.querySelector('#tp-tbody')
+      const countEl = appEl.querySelector('#tp-count')
       if (tbody) tbody.innerHTML = renderCandidatesRows(candidates)
       if (countEl) countEl.textContent = `(${candidates.length} encontrados)`
     } catch (err) {
+      if (isSessionInterrupted(err) || seq !== refetchSeq || !appEl.isConnected) return
       showToast({ title: 'Erro', message: err.message, type: 'error' })
     }
   }
@@ -410,6 +420,7 @@ function bindTalentPoolEvents(appEl, initialCandidates, jobs) {
       try {
         await openAdminAttachment(attachmentBtn.dataset.attachmentId)
       } catch (err) {
+        if (isSessionInterrupted(err)) return
         showToast({ title: 'Erro', message: err.message || 'Não foi possível abrir o currículo.', type: 'error' })
       }
       return
@@ -460,6 +471,7 @@ function bindTalentPoolEvents(appEl, initialCandidates, jobs) {
       if (assignModal) assignModal.style.display = 'none'
       await refetch()
     } catch (err) {
+      if (isSessionInterrupted(err)) return
       showToast({ title: 'Erro ao Vincular', message: err.message, type: 'error' })
     } finally {
       if (confirmBtn) {
@@ -468,6 +480,12 @@ function bindTalentPoolEvents(appEl, initialCandidates, jobs) {
       }
     }
   })
+
+  // Ao sair da tela: busca agendada não dispara mais e respostas pendentes são ignoradas
+  return () => {
+    clearTimeout(timer)
+    refetchSeq++
+  }
 }
 
 function renderCandidateDetailHtml(c) {
@@ -491,7 +509,7 @@ function renderCandidateDetailHtml(c) {
       <div style="width: 68px; height: 68px; border-radius: 50%; overflow: hidden; flex-shrink: 0; border: 2.5px solid var(--ael-green-base); background: #ffffff; display: flex; align-items: center; justify-content: center; box-shadow: 0 4px 12px rgba(0,0,0,0.06);">
         ${
           c.photo_url
-            ? `<img src="${c.photo_url}" alt="${escAttr(c.full_name)}" style="width: 100%; height: 100%; object-fit: cover;" />`
+            ? `<img src="${escAttr(c.photo_url)}" alt="${escAttr(c.full_name)}" style="width: 100%; height: 100%; object-fit: cover;" />`
             : `<div style="width: 100%; height: 100%; background: var(--ael-green-base); color: #ffffff; display: flex; align-items: center; justify-content: center; font-weight: 800; font-size: 1.5rem;">
                 ${(c.first_name || 'C').charAt(0).toUpperCase()}
               </div>`
@@ -532,7 +550,7 @@ function renderCandidateDetailHtml(c) {
           <div style="font-weight: 700; font-size: 0.875rem; color: var(--ael-ink);">Currículo Anexado</div>
           <div style="font-size: 0.75rem; color: var(--ael-muted);">${escHtml(c.original_filename || atts[0]?.original_filename || 'Documento do Candidato')}</div>
         </div>
-        <button type="button" class="btn btn-sm btn-primary js-open-attachment" data-attachment-id="${mainAttachmentId}" style="gap: 0.35rem; font-size: 0.75rem; padding: 0.35rem 0.75rem;">
+        <button type="button" class="btn btn-sm btn-primary js-open-attachment" data-attachment-id="${escAttr(mainAttachmentId)}" style="gap: 0.35rem; font-size: 0.75rem; padding: 0.35rem 0.75rem;">
           📄 Abrir / Baixar
         </button>
       </div>

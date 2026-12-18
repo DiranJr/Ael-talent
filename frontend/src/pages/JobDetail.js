@@ -2,9 +2,17 @@ import { candidateGetMe, getCandidateToken, getJob, registerTalentPool } from '.
 import { openShareJobModal } from '../components/ShareJobModal.js'
 import { showToast } from '../components/Toast.js'
 import { navigate } from '../router.js'
+import { parseJobId } from '../utils/jobs.js'
 import { sanitizeHtml } from '../utils/safeHtml.js'
 
-export async function renderJobDetail({ id }, appEl) {
+export async function renderJobDetail({ id: rawId }, appEl) {
+  // ID da URL só segue adiante se for numérico; o resto vira "vaga não encontrada"
+  const id = parseJobId(rawId)
+  if (!id) {
+    appEl.innerHTML = notFoundState()
+    return
+  }
+
   // Skeleton estruturado imediato enquanto busca os dados da vaga
   appEl.innerHTML = renderJobDetailSkeleton()
 
@@ -31,6 +39,9 @@ export async function renderJobDetail({ id }, appEl) {
     appEl.innerHTML = notFoundState()
     return
   }
+
+  // Links montados com o ID numérico devolvido pelo servidor
+  const jobId = parseJobId(job.joborder_id) || id
 
   const dept = job.department || job.departmentName || ''
   const location = [job.city, job.state].filter(Boolean).join(' — ') || job.location || ''
@@ -207,14 +218,14 @@ export async function renderJobDetail({ id }, appEl) {
                 </button>
 
                 <div style="text-align: center; margin-top: 0.75rem;">
-                  <a href="#/jobs/${id}/apply" style="font-size: 0.75rem; color: var(--ael-muted); text-decoration: underline;">
+                  <a href="#/jobs/${escHtml(jobId)}/apply" style="font-size: 0.75rem; color: var(--ael-muted); text-decoration: underline;">
                     Deseja atualizar dados do seu perfil antes de enviar?
                   </a>
                 </div>
               `
                       : `
                 <p>Preencha seus dados e envie seu currículo. Nossa equipe de RH avaliará seu perfil.</p>
-                <a href="#/jobs/${id}/apply" class="btn btn-primary btn-full btn-lg" id="open-apply-btn">
+                <a href="#/jobs/${escHtml(jobId)}/apply" class="btn btn-primary btn-full btn-lg" id="open-apply-btn">
                   Iniciar candidatura
                   <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none"
                     stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -331,14 +342,16 @@ export async function renderJobDetail({ id }, appEl) {
   // Botão candidatura → página Apply
   document.getElementById('open-apply-btn')?.addEventListener('click', (e) => {
     e.preventDefault()
-    navigate(`/jobs/${id}/apply`)
+    navigate(`/jobs/${jobId}/apply`)
   })
 
   // Voltar
   document.getElementById('public-share-job-btn')?.addEventListener('click', () => {
     openShareJobModal({
       ...job,
-      joborder_id: id,
+      joborder_id: jobId,
+      // O endpoint público só devolve vagas publicadas
+      is_published: true,
       department_name: job.department || job.departmentName || 'Geral',
     })
   })

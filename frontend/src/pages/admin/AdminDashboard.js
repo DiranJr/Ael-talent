@@ -6,6 +6,7 @@ import { adminGetStats, isSessionInterrupted, openAdminAttachment } from '../../
 import { bindAdminLayoutEvents, renderAdminLayout, renderAdminLoadError } from '../../components/AdminLayout.js'
 import { bindCandidateDetailModalEvents, renderCandidateDetailModal } from '../../components/CandidateDetailModal.js'
 import { showToast } from '../../components/Toast.js'
+import { isJobPublished } from '../../utils/jobs.js'
 
 export async function renderAdminDashboard(params, appEl) {
   const topActions = `
@@ -47,7 +48,7 @@ export async function renderAdminDashboard(params, appEl) {
       <div class="metric-card">
         <div>
           <div class="metric-label">Vagas Publicadas</div>
-          <div class="metric-value">${metrics.activeJobs}</div>
+          <div class="metric-value">${Number(metrics.activeJobs) || 0}</div>
         </div>
         <div class="metric-icon green">
           <svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect width="20" height="14" x="2" y="7" rx="2"/><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/></svg>
@@ -57,7 +58,7 @@ export async function renderAdminDashboard(params, appEl) {
       <div class="metric-card">
         <div>
           <div class="metric-label">Total de Candidatos</div>
-          <div class="metric-value">${metrics.totalCandidates}</div>
+          <div class="metric-value">${Number(metrics.totalCandidates) || 0}</div>
         </div>
         <div class="metric-icon blue">
           <svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
@@ -67,7 +68,7 @@ export async function renderAdminDashboard(params, appEl) {
       <div class="metric-card">
         <div>
           <div class="metric-label">Inscrições (Últimos 7 dias)</div>
-          <div class="metric-value">${metrics.recentApplications}</div>
+          <div class="metric-value">${Number(metrics.recentApplications) || 0}</div>
         </div>
         <div class="metric-icon amber">
           <svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
@@ -77,7 +78,7 @@ export async function renderAdminDashboard(params, appEl) {
       <div class="metric-card">
         <div>
           <div class="metric-label">Total Geral de Vagas</div>
-          <div class="metric-value">${metrics.totalJobs}</div>
+          <div class="metric-value">${Number(metrics.totalJobs) || 0}</div>
         </div>
         <div class="metric-icon purple">
           <svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z"/></svg>
@@ -127,7 +128,7 @@ export async function renderAdminDashboard(params, appEl) {
                       ${
                         app.phone_cell
                           ? `
-                        <a href="https://wa.me/55${app.phone_cell.replace(/\D/g, '')}" target="_blank" class="btn-icon whatsapp" title="Conversar no WhatsApp">
+                        <a href="https://wa.me/55${String(app.phone_cell).replace(/\D/g, '')}" target="_blank" class="btn-icon whatsapp" title="Conversar no WhatsApp">
                           <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg>
                         </a>`
                           : ''
@@ -135,7 +136,7 @@ export async function renderAdminDashboard(params, appEl) {
                       ${
                         app.attachment_id
                           ? `
-                        <button type="button" class="btn-icon js-open-attachment" data-attachment-id="${app.attachment_id}" title="Ver Currículo">
+                        <button type="button" class="btn-icon js-open-attachment" data-attachment-id="${escHtml(app.attachment_id)}" title="Ver Currículo">
                           <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/></svg>
                         </button>`
                           : ''
@@ -143,7 +144,7 @@ export async function renderAdminDashboard(params, appEl) {
                       ${
                         app.candidate_id
                           ? `
-                        <button type="button" class="btn-icon view-detail-btn" data-id="${app.candidate_id}" title="Ver Perfil Completo">
+                        <button type="button" class="btn-icon view-detail-btn" data-id="${escHtml(app.candidate_id)}" title="Ver Perfil Completo">
                           <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
                         </button>`
                           : ''
@@ -183,13 +184,13 @@ export async function renderAdminDashboard(params, appEl) {
             <div style="padding: 1rem; border: 1px solid var(--ael-line); border-radius: var(--ael-radius-md); background: #fafbfb;">
               <div style="display: flex; justify-content: space-between; align-items: flex-start; margin-bottom: 0.375rem;">
                 <strong style="color: var(--ael-ink); font-size: 0.9375rem;">${escHtml(job.title)}</strong>
-                <span class="badge ${job.status === 'Active-Share' ? 'badge-green' : 'badge-dark'}">
-                  ${job.status === 'Active-Share' ? 'Publicada' : job.status}
+                <span class="badge ${isJobPublished(job) ? 'badge-green' : 'badge-dark'}">
+                  ${isJobPublished(job) ? 'Publicada' : escHtml(job.status)}
                 </span>
               </div>
               <div style="display: flex; justify-content: space-between; align-items: center; font-size: 0.8125rem; color: var(--ael-muted);">
                 <span>${escHtml(job.department)} · ${escHtml(job.city || 'PA')}</span>
-                <strong style="color: var(--ael-green-base);">${job.total_applicants} inscritos</strong>
+                <strong style="color: var(--ael-green-base);">${Number(job.total_applicants) || 0} inscritos</strong>
               </div>
             </div>
           `
@@ -223,6 +224,7 @@ export async function renderAdminDashboard(params, appEl) {
       try {
         await openAdminAttachment(btn.dataset.attachmentId)
       } catch (err) {
+        if (isSessionInterrupted(err)) return
         showToast({ title: 'Erro', message: err.message || 'Não foi possível abrir o currículo.', type: 'error' })
       }
     })

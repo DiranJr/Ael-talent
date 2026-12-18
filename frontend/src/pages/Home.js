@@ -424,7 +424,7 @@ async function loadJobs({ search = '', department = '', location = '' } = {}) {
       <div class="empty-state">
         <div class="empty-state-icon">${alertIcon()}</div>
         <h3>Erro ao carregar vagas</h3>
-        <p>${err.message}</p>
+        <p>${escHtml(err?.message || 'Tente novamente em alguns instantes.')}</p>
       </div>
     `
   }
@@ -438,7 +438,7 @@ function jobCard(job) {
   return `
     <article
       class="job-card"
-      data-id="${job.joborder_id || job.id}"
+      data-id="${escHtml(job.joborder_id || job.id)}"
       tabindex="0"
       role="link"
       aria-label="Ver vaga: ${escHtml(job.title)}"

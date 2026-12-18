@@ -76,8 +76,8 @@ export async function renderAdminCandidates(params, appEl) {
             ${jobs
               .map(
                 (j) => `
-              <option value="${j.joborder_id}" ${String(j.joborder_id) === selectedJobId ? 'selected' : ''}>
-                ${escHtml(j.title)} (${j.total_applicants || 0})
+              <option value="${escAttr(j.joborder_id)}" ${String(j.joborder_id) === selectedJobId ? 'selected' : ''}>
+                ${escHtml(j.title)} (${Number(j.total_applicants) || 0})
               </option>
             `
               )
@@ -191,16 +191,20 @@ function renderCandidatesRows(candidates, currentUser) {
     .map((c) => {
       const isMyJob = c.recruiter_id === currentUser?.user_id
       return `
-      <tr data-id="${c.candidate_id}" data-job-id="${c.joborder_id}">
+      <tr data-id="${escAttr(c.candidate_id)}" data-job-id="${escAttr(c.joborder_id)}">
         <!-- CANDIDATO -->
         <td>
           <div style="display: flex; align-items: center; gap: 0.75rem;">
             <div style="width: 40px; height: 40px; border-radius: 50%; overflow: hidden; flex-shrink: 0; border: 1.5px solid var(--ael-line); background: #ffffff; display: flex; align-items: center; justify-content: center; box-shadow: 0 2px 6px rgba(0,0,0,0.04);">
               ${
                 c.photo_url
-                  ? `<img src="${c.photo_url}" alt="${escAttr(c.full_name)}" style="width: 100%; height: 100%; object-fit: cover;" />`
+                  ? `<img src="${escAttr(c.photo_url)}" alt="${escAttr(c.full_name)}" style="width: 100%; height: 100%; object-fit: cover;" />`
                   : `<div style="width: 100%; height: 100%; background: rgba(0, 91, 58, 0.12); color: var(--ael-green-dark); display: flex; align-items: center; justify-content: center; font-weight: 800; font-size: 0.875rem;">
-                      ${(c.first_name || 'C').charAt(0).toUpperCase()}
+                      ${escHtml(
+                        String(c.first_name || 'C')
+                          .charAt(0)
+                          .toUpperCase()
+                      )}
                     </div>`
               }
             </div>
@@ -239,7 +243,7 @@ function renderCandidatesRows(candidates, currentUser) {
 
         <!-- ETAPA DO PROCESSO COM SELECT RÁPIDO -->
         <td>
-          <select class="form-control status-select" data-candidate-id="${c.candidate_id}" data-job-id="${c.joborder_id}" data-current-status="${c.status_code}" style="padding: 0.35rem 0.5rem; font-size: 0.8125rem; font-weight: 600; min-width: 130px; max-width: 160px;">
+          <select class="form-control status-select" data-candidate-id="${escAttr(c.candidate_id)}" data-job-id="${escAttr(c.joborder_id)}" data-current-status="${escAttr(c.status_code)}" style="padding: 0.35rem 0.5rem; font-size: 0.8125rem; font-weight: 600; min-width: 130px; max-width: 160px;">
             <option value="100" ${c.status_code == 100 ? 'selected' : ''}>Novo / Recebido</option>
             <option value="200" ${c.status_code == 200 ? 'selected' : ''}>Contactado</option>
             <option value="300" ${c.status_code == 300 ? 'selected' : ''}>Em Triagem</option>
@@ -256,7 +260,7 @@ function renderCandidatesRows(candidates, currentUser) {
             ${
               c.whatsapp_link
                 ? `
-              <a href="${c.whatsapp_link}" target="_blank" class="btn-icon whatsapp" title="Conversar no WhatsApp (${escAttr(c.phone || '')})">
+              <a href="${escAttr(c.whatsapp_link)}" target="_blank" class="btn-icon whatsapp" title="Conversar no WhatsApp (${escAttr(c.phone || '')})">
                 <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"/></svg>
               </a>`
                 : ''
@@ -264,12 +268,12 @@ function renderCandidatesRows(candidates, currentUser) {
             ${
               c.attachment_id
                 ? `
-              <button type="button" class="btn-icon js-open-attachment" data-attachment-id="${c.attachment_id}" title="Visualizar / Baixar Currículo">
+              <button type="button" class="btn-icon js-open-attachment" data-attachment-id="${escAttr(c.attachment_id)}" title="Visualizar / Baixar Currículo">
                 <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/></svg>
               </button>`
                 : ''
             }
-            <button type="button" class="btn-icon view-detail-btn" data-id="${c.candidate_id}" title="Ver Perfil Completo">
+            <button type="button" class="btn-icon view-detail-btn" data-id="${escAttr(c.candidate_id)}" title="Ver Perfil Completo">
               <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
             </button>
           </div>
@@ -342,6 +346,7 @@ function bindAttachmentButtons(appEl) {
       try {
         await openAdminAttachment(btn.dataset.attachmentId)
       } catch (err) {
+        if (isSessionInterrupted(err)) return
         showToast({ title: 'Erro', message: err.message || 'Não foi possível abrir o currículo.', type: 'error' })
       }
     })
@@ -376,6 +381,7 @@ function bindStatusSelects(appEl) {
           type: 'success',
         })
       } catch (err) {
+        if (isSessionInterrupted(err)) return
         select.value = prevStatus
         showToast({ title: 'Erro ao atualizar', message: err.message, type: 'error' })
       } finally {
