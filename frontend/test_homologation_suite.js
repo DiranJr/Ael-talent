@@ -9,9 +9,10 @@ import path from 'path'
 import { fileURLToPath } from 'url'
 import { getDb } from './server/db.js'
 import { formatWhatsAppUrl, STATUS_MAP } from './server/helpers.js'
+import { API_HOST, API_PORT } from './test_env.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
-const API_PORT = 3001
+
 // Obtido via login real no início da suíte (ver runHomologationSuite) — um token
 // forjado localmente com signAdminToken fica desatualizado em relação ao
 // access_level e ao credentials_changed_at reais gravados no banco, e é
@@ -36,7 +37,7 @@ function apiRequest({ method = 'GET', path: reqPath, body = null, headers = {}, 
     }
 
     const req = http.request({
-      hostname: 'localhost',
+      hostname: API_HOST,
       port: API_PORT,
       path: reqPath,
       method,
@@ -282,12 +283,12 @@ function createValidPdfBuffer(title = 'Curriculo do Candidato - A&L Talent') {
     })
     const appRes1 = await apiRequest({ method: 'POST', path: '/api/apply', body: b1, headers: { 'Content-Type': c1 }, isMultipart: true })
 
-    // Candidata-se à 2ª vaga (Job #3: Engenheiro Civil)
+    // Candidata-se à 2ª vaga (Job #2: Técnico de Segurança do Trabalho, criada por scripts/setup_opencats.sql)
     const { body: b2, contentType: c2 } = buildMultipartFormData({
       name: 'Leonardo Multi Vagas',
       email: ` ${candEmail.toUpperCase()} `,
       phone: '94992223344',
-      joborder_id: '3', // Engenheiro Civil
+      joborder_id: '2', // Técnico de Segurança do Trabalho
       city: 'Parauapebas',
       state: 'PA',
       consent_lgpd: '1',
@@ -372,9 +373,22 @@ function createValidPdfBuffer(title = 'Curriculo do Candidato - A&L Talent') {
   // TESTE 6: Movimentação de Pipeline pelo RH & Histórico
   // ──────────────────────────────────────────────────────────────────
   console.log('--- TESTE 6: Transições de Pipeline pelo RH e Histórico ---')
+  let pipelineCandId = null
   try {
-    const testCandId = 15 // Juliana Mendes
-    const testJobId  = 4  // Eng Minas
+    // Massa própria (fictícia): candidatura na vaga 1, criada por scripts/setup_opencats.sql
+    const testJobId = 1
+    const [candIns] = await db.query(
+      `INSERT INTO candidate (first_name, last_name, email1, is_active, date_created, date_modified)
+       VALUES ('Pipeline', 'Homologacao', ?, 1, NOW(), NOW())`,
+      [`pipeline.homolog.${Date.now()}@example.com`]
+    )
+    pipelineCandId = candIns.insertId
+    const testCandId = pipelineCandId
+    await db.query(
+      `INSERT INTO candidate_joborder (candidate_id, joborder_id, status, date_created, date_modified)
+       VALUES (?, ?, 300, NOW(), NOW())`,
+      [testCandId, testJobId]
+    )
 
     // Avança para Entrevista (500)
     const patchRes = await apiRequest({
@@ -390,14 +404,47 @@ function createValidPdfBuffer(title = 'Curriculo do Candidato - A&L Talent') {
       [testCandId, testJobId]
     )
 
-    const passed = patchRes.statusCode === 200 && historyRows.length > 0 && historyRows[0].status_to === 500
+    const [[application]] = await db.query(
+      'SELECT status FROM candidate_joborder WHERE candidate_id = ? AND joborder_id = ?',
+      [testCandId, testJobId]
+    )
+    // Etapa fora do pipeline e candidatura inexistente são recusadas
+    const invalidStatus = await apiRequest({
+      method: 'PATCH',
+      path: `/api/admin/candidates/${testCandId}/jobs/${testJobId}/status`,
+      body: { status: 12345 },
+      headers: { 'Authorization': `Bearer ${ADMIN_TOKEN}` },
+    })
+    const missingApplication = await apiRequest({
+      method: 'PATCH',
+      path: `/api/admin/candidates/${testCandId}/jobs/999999999/status`,
+      body: { status: 500 },
+      headers: { 'Authorization': `Bearer ${ADMIN_TOKEN}` },
+    })
+
+    const passed =
+      patchRes.statusCode === 200 &&
+      application?.status === 500 &&
+      historyRows.length > 0 &&
+      historyRows[0].status_from === 300 &&
+      historyRows[0].status_to === 500 &&
+      invalidStatus.statusCode === 400 &&
+      missingApplication.statusCode === 404
     results.push({
       test: '6. Movimentação de Pipeline & Status History',
       status: passed ? 'APROVADO' : 'FALHOU',
-      detail: `Status alterado para: ${historyRows[0]?.status_to} (Entrevista), Registrado em candidate_joborder_status_history: true`
+      detail: `Status: ${application?.status}, histórico ${historyRows[0]?.status_from}→${historyRows[0]?.status_to}, etapa inválida HTTP ${invalidStatus.statusCode}, candidatura inexistente HTTP ${missingApplication.statusCode}`
     })
   } catch (err) {
     results.push({ test: '6. Movimentação de Pipeline', status: 'FALHOU', detail: err.message })
+  } finally {
+    if (pipelineCandId) {
+      for (const table of ['activity', 'candidate_joborder_status_history', 'candidate_joborder']) {
+        const column = table === 'activity' ? 'data_item_id' : 'candidate_id'
+        await db.query(`DELETE FROM ${table} WHERE ${column} = ?`, [pipelineCandId]).catch(() => {})
+      }
+      await db.query('DELETE FROM candidate WHERE candidate_id = ?', [pipelineCandId]).catch(() => {})
+    }
   }
 
   // ──────────────────────────────────────────────────────────────────
@@ -440,13 +487,17 @@ function createValidPdfBuffer(title = 'Curriculo do Candidato - A&L Talent') {
   // TESTE 8: Ação "+ Vaga" (Vincular Candidato do Banco a Nova Vaga)
   // ──────────────────────────────────────────────────────────────────
   console.log('--- TESTE 8: Ação "+ Vaga" no Banco de Talentos ---')
+  let assignCandId = null
   try {
-    const candId = 23 // Larissa Ramos (Cadastrada apenas no Banco de Talentos)
-    const jobId  = 3  // Engenheiro Civil
-
-    // Limpa associação prévia para garantir idempotência em reexecuções
-    await db.query('DELETE FROM candidate_joborder_status_history WHERE candidate_id = ? AND joborder_id = ?', [candId, jobId])
-    await db.query('DELETE FROM candidate_joborder WHERE candidate_id = ? AND joborder_id = ?', [candId, jobId])
+    // Massa própria (fictícia): candidato só no Banco de Talentos, vinculado à vaga 2 (scripts/setup_opencats.sql)
+    const [candIns] = await db.query(
+      `INSERT INTO candidate (first_name, last_name, email1, is_active, date_created, date_modified)
+       VALUES ('Banco', 'Talentos', ?, 1, NOW(), NOW())`,
+      [`banco.talentos.${Date.now()}@example.com`]
+    )
+    assignCandId = candIns.insertId
+    const candId = assignCandId
+    const jobId = 2
 
     const assignRes = await apiRequest({
       method: 'POST',
@@ -460,14 +511,41 @@ function createValidPdfBuffer(title = 'Curriculo do Candidato - A&L Talent') {
       [candId, jobId]
     )
 
-    const passed = assignRes.statusCode === 201 && appCheck.length > 0 && appCheck[0].status === 100
+    // Vaga inexistente e etapa fora do pipeline são recusadas
+    const missingJob = await apiRequest({
+      method: 'POST',
+      path: `/api/talent-pool/candidates/${candId}/assign-job`,
+      body: { joborder_id: 999999999, status: 100 },
+      headers: { 'Authorization': `Bearer ${ADMIN_TOKEN}` },
+    })
+    const invalidStatus = await apiRequest({
+      method: 'POST',
+      path: `/api/talent-pool/candidates/${candId}/assign-job`,
+      body: { joborder_id: jobId, status: 12345 },
+      headers: { 'Authorization': `Bearer ${ADMIN_TOKEN}` },
+    })
+
+    const passed =
+      assignRes.statusCode === 201 &&
+      appCheck.length > 0 &&
+      appCheck[0].status === 100 &&
+      missingJob.statusCode === 404 &&
+      invalidStatus.statusCode === 400
     results.push({
       test: '8. Ação "+ Vaga" (Vincular Candidato a Vaga pelo RH)',
       status: passed ? 'APROVADO' : 'FALHOU',
-      detail: `Status: ${assignRes.statusCode}, Candidatura criada no pipeline da vaga #${jobId} com status 100`
+      detail: `Status: ${assignRes.statusCode}, vaga #${jobId} com status ${appCheck[0]?.status}; vaga inexistente HTTP ${missingJob.statusCode}; etapa inválida HTTP ${invalidStatus.statusCode}`
     })
   } catch (err) {
     results.push({ test: '8. Ação "+ Vaga"', status: 'FALHOU', detail: err.message })
+  } finally {
+    if (assignCandId) {
+      for (const table of ['activity', 'candidate_joborder_status_history', 'candidate_joborder']) {
+        const column = table === 'activity' ? 'data_item_id' : 'candidate_id'
+        await db.query(`DELETE FROM ${table} WHERE ${column} = ?`, [assignCandId]).catch(() => {})
+      }
+      await db.query('DELETE FROM candidate WHERE candidate_id = ?', [assignCandId]).catch(() => {})
+    }
   }
 
   // ──────────────────────────────────────────────────────────────────

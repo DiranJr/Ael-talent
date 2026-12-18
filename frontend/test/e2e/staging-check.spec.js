@@ -1,8 +1,13 @@
 import fs from 'fs'
 import { expect, test } from '@playwright/test'
 
+// Verifica um ambiente de staging real (Nginx + HTTPS). Só roda quando
+// STAGING_URL é informado, ex.: STAGING_URL=https://talent-staging.test:9443
+const STAGING_URL = process.env.STAGING_URL
+test.skip(!STAGING_URL, 'Defina STAGING_URL para verificar um ambiente de staging real.')
+
 test.use({
-  baseURL: 'https://talent-staging.test:9443',
+  baseURL: STAGING_URL,
   ignoreHTTPSErrors: true,
 })
 

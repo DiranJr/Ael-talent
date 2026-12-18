@@ -4,8 +4,9 @@
 
 import http from 'http'
 import { getDb } from './server/db.js'
+import { API_HOST, API_PORT } from './test_env.js'
 
-const API_PORT = 3001
+
 // Obtido via login real em runRecruiterFeatureTest — um token forjado localmente
 // fica desatualizado em relação ao access_level/credentials_changed_at reais e é
 // corretamente revogado pelo adminAuth (ver Fase 07 — Revogação de Sessão).
@@ -27,7 +28,7 @@ function apiRequest({ method = 'GET', path: reqPath, body = null, token = null }
     }
 
     const req = http.request({
-      hostname: 'localhost',
+      hostname: API_HOST,
       port: API_PORT,
       path: reqPath,
       method,

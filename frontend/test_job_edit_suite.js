@@ -11,8 +11,9 @@
 import http from 'node:http'
 import bcrypt from 'bcryptjs'
 import mysql from 'mysql2/promise'
+import { API_URL, TEST_DB } from './test_env.js'
 
-const BASE_URL = `http://localhost:${process.env.API_PORT || process.env.PORT || 3001}`
+const BASE_URL = API_URL
 const RUN_ID = Date.now()
 const TAG = `EDITJOB ${RUN_ID}`
 const SECRET_NOTE = `nota interna sigilosa ${RUN_ID}`
@@ -42,13 +43,7 @@ async function request(urlPath, options = {}) {
 }
 
 async function getDb() {
-  return mysql.createConnection({
-    host: 'localhost',
-    port: 3306,
-    user: 'ael_dev',
-    password: 'ael_dev_2024',
-    database: 'cats',
-  })
+  return mysql.createConnection(TEST_DB)
 }
 
 function auth(token) {
@@ -339,6 +334,91 @@ async function run() {
     check('PATCH · Visitante', 401, (await patch(jobId, null, 'close')).status)
 
     check('Total de vagas da suíte (3 criadas, nenhuma a mais)', 3, await countJobs())
+
+    console.log('--- 8. CRIAÇÃO PELA API E PUBLICAÇÃO NO PORTAL ---')
+    const create = async (token, body) => {
+      const res = await request('/api/admin/jobs', { method: 'POST', headers: auth(token), body })
+      if (res.body?.joborder_id) jobIds.push(res.body.joborder_id)
+      return res
+    }
+    const publication = async (id) => {
+      const row = await readJob(id)
+      return [row?.status, row?.public]
+    }
+    const listedOnPortal = async (id) => {
+      const res = await request(`/api/jobs?q=${encodeURIComponent(TAG)}`)
+      return (res.body?.jobs || []).some((job) => job.joborder_id === id)
+    }
+    const portalDetail = async (id) => (await request(`/api/jobs/${id}`)).status
+    const applyTo = async (id) =>
+      (
+        await request('/api/apply', {
+          method: 'POST',
+          body: {
+            name: 'Candidato Ficticio',
+            email: `editjob.apply.${RUN_ID}@example.com`,
+            phone: '94999990000',
+            joborder_id: id,
+            consent_lgpd: true,
+          },
+        })
+      ).status
+
+    const hidden = await create(admin.token, { title: `${TAG} oculta`, is_public: false })
+    check('POST is_public:false sem status · 201', 201, hidden.status)
+    check('POST is_public:false sem status · fica pausada, não publicada', ['On Hold', 0], await publication(hidden.body?.joborder_id))
+    check('POST is_public:false · fora da lista do portal', false, await listedOnPortal(hidden.body?.joborder_id))
+    check('POST is_public:false · detalhe público 404', 404, await portalDetail(hidden.body?.joborder_id))
+    check('POST is_public:false · candidatura recusada', 409, await applyTo(hidden.body?.joborder_id))
+
+    const published = await create(admin.token, { title: `${TAG} padrão` })
+    check('POST sem is_public nem status · publicada (padrão do formulário)', ['Active-Share', 1], await publication(published.body?.joborder_id))
+    check('POST publicada · aparece no portal', true, await listedOnPortal(published.body?.joborder_id))
+
+    const closedCreate = await create(admin.token, { title: `${TAG} encerrada`, status: 'Closed' })
+    check('POST status Closed · não publicada', ['Closed', 0], await publication(closedCreate.body?.joborder_id))
+    check(
+      'POST is_public:false + Active-Share · 400',
+      400,
+      (await create(admin.token, { title: `${TAG} x`, is_public: false, status: 'Active-Share' })).status
+    )
+    check('POST is_public inválido · 400', 400, (await create(admin.token, { title: `${TAG} x`, is_public: 'sim' })).status)
+    check('POST status inválido · 400', 400, (await create(admin.token, { title: `${TAG} x`, status: 'Publicada' })).status)
+    check('POST número de vagas 0 · 400', 400, (await create(admin.token, { title: `${TAG} x`, openings: 0 })).status)
+    check(
+      'POST departamento inexistente · 400',
+      400,
+      (await create(admin.token, { title: `${TAG} x`, department_id: 999999999 })).status
+    )
+    check(
+      'POST recrutador inativo · 400',
+      400,
+      (await create(admin.token, { title: `${TAG} x`, recruiter_id: inactiveUser.id })).status
+    )
+    check(
+      'POST recrutador atribuindo vaga a outro recrutador · 403',
+      403,
+      (await create(recruiter.token, { title: `${TAG} x`, recruiter_id: otherRecruiter.id })).status
+    )
+    const own = await create(recruiter.token, { title: `${TAG} própria`, department_id: deptA })
+    check('POST recrutador · vaga fica com ele mesmo', [201, recruiter.id], [own.status, (await readJob(own.body?.joborder_id))?.recruiter])
+    check(
+      'POST Administrador atribui a outro recrutador',
+      otherRecruiter.id,
+      (await readJob((await create(admin.token, { title: `${TAG} atribuída`, recruiter_id: otherRecruiter.id })).body?.joborder_id))?.recruiter
+    )
+
+    // Vagas vindas do OpenCATS: segue a regra da página de carreiras do OpenCATS
+    const ocActive = await createJob('opencats ativa', { status: 'Active', public: 1 })
+    const ocClosed = await createJob('opencats encerrada', { status: 'Closed', public: 1 })
+    const ocHidden = await createJob('opencats oculta', { status: 'Active', public: 1, is_admin_hidden: 1 })
+    check('OpenCATS ativa e pública · aparece no portal', true, await listedOnPortal(ocActive))
+    check('OpenCATS encerrada mas pública · fora do portal', [false, 404, 409], [
+      await listedOnPortal(ocClosed),
+      await portalDetail(ocClosed),
+      await applyTo(ocClosed),
+    ])
+    check('OpenCATS oculta pelo administrador · fora do portal', false, await listedOnPortal(ocHidden))
   } finally {
     // Teardown: somente os registros criados por esta execução
     const ids = (list) => (list.length ? list : [0])

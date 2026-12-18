@@ -4,8 +4,9 @@
 
 import http from 'http'
 import mysql from 'mysql2/promise'
+import { API_URL, TEST_DB } from './test_env.js'
 
-const BASE_URL = 'http://localhost:3001'
+const BASE_URL = API_URL
 
 async function request(urlPath, options = {}) {
   const url = new URL(`${BASE_URL}${urlPath}`)
@@ -41,13 +42,7 @@ async function request(urlPath, options = {}) {
 }
 
 async function getDb() {
-  return mysql.createConnection({
-    host: 'localhost',
-    port: 3306,
-    user: 'ael_dev',
-    password: 'ael_dev_2024',
-    database: 'cats',
-  })
+  return mysql.createConnection(TEST_DB)
 }
 
 async function runTests() {
@@ -360,7 +355,14 @@ async function runTests() {
   }
 
   await db.end()
+
+  const allPassed = results.length > 0 && results.every((r) => r.status === 'APROVADO')
+  console.log(`\nStatus Geral: ${allPassed ? '✅ 100% APROVADO' : '❌ FALHAS ENCONTRADAS'}\n`)
+  if (!allPassed) process.exitCode = 1
 }
 
-runTests().catch(console.error)
+runTests().catch((err) => {
+  console.error('❌ Erro fatal na suíte de auditoria:', err)
+  process.exit(1)
+})
 
