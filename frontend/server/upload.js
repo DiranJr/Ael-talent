@@ -215,7 +215,39 @@ export const upload = multer({
   limits: {
     fileSize: MAX_FILE_SIZE,
     files: 1,
+    // Os formulários usam menos de 40 campos; o maior é o JSON de experiências
+    fields: 100,
+    fieldSize: 256 * 1024,
   },
 })
+
+/**
+ * Remove do disco os arquivos de upload que não ficaram registrados no banco.
+ * Registrado no início da cadeia de middlewares (ver server/index.js), roda ao
+ * fim de cada resposta:
+ *  - resposta de erro (4xx/5xx): apaga o arquivo recém-enviado, que nunca é gravado
+ *    no banco nesses casos (as rotas de upload gravam em transação, que é desfeita);
+ *  - resposta de sucesso: apaga os arquivos antigos que a troca de currículo ou foto
+ *    deixou sem registro (saveCandidateAttachment/saveCandidatePhoto os anotam em
+ *    file.replacedStoredFiles). Só depois do sucesso, para não perder o arquivo
+ *    antigo se a transação for desfeita.
+ */
+export function cleanupUploadsOnFinish(req, res, next) {
+  res.on('finish', () => {
+    const files = [req.file, ...(Array.isArray(req.files) ? req.files : Object.values(req.files || {}).flat())].filter(
+      Boolean
+    )
+    const root = path.resolve(UPLOAD_DIR)
+    const remove = (storedName) => {
+      const target = path.resolve(root, path.basename(String(storedName)))
+      if (target.startsWith(root + path.sep)) fs.promises.unlink(target).catch(() => {})
+    }
+    for (const file of files) {
+      if (res.statusCode >= 400) remove(file.filename || file.path)
+      else for (const old of file.replacedStoredFiles || []) remove(old)
+    }
+  })
+  next()
+}
 
 export { UPLOAD_DIR }

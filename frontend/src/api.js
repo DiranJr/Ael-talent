@@ -17,14 +17,71 @@ export function getAdminUser() {
   }
 }
 
+// Cada sessão do RH tem seu próprio AbortController: ao encerrar ou trocar de
+// sessão, as requisições ainda pendentes da sessão anterior são canceladas e
+// suas respostas nunca chegam às telas da sessão seguinte.
+let adminSessionController = new AbortController()
+
+function resetAdminSessionRequests() {
+  adminSessionController.abort()
+  adminSessionController = new AbortController()
+}
+
 export function setAdminAuth(token, user) {
-  localStorage.setItem('ael_admin_token', token)
+  resetAdminSessionRequests()
+  // O token é gravado por último: é ele que avisa as outras abas, que já
+  // precisam encontrar o perfil completo ao reagir ao novo login.
   localStorage.setItem('ael_admin_user', JSON.stringify(user))
+  localStorage.setItem('ael_admin_token', token)
 }
 
 export function clearAdminAuth() {
+  resetAdminSessionRequests()
   localStorage.removeItem('ael_admin_token')
   localStorage.removeItem('ael_admin_user')
+}
+
+/**
+ * Indica se há uma sessão do RH neste navegador: token E perfil/permissões
+ * carregados. É apenas uma checagem de navegação — a autorização e a validade do
+ * token são decididas pelo servidor (401), pois o relógio do computador do
+ * usuário pode estar errado e recusaria um login recém-feito.
+ */
+export function hasValidAdminSession() {
+  return Boolean(getAdminToken() && getAdminUser()?.user_id)
+}
+
+/** Erro HTTP da API, com o status original preservado para tratamento pelas telas */
+export class ApiError extends Error {
+  constructor(message, status) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
+  }
+}
+
+/**
+ * true quando a requisição falhou porque a sessão terminou (401) ou foi
+ * encerrada/trocada com a requisição em andamento. O redirecionamento já é
+ * feito pela camada de sessão: a tela só precisa parar de renderizar.
+ */
+export function isSessionInterrupted(err) {
+  return err?.status === 401 || err?.name === 'AbortError'
+}
+
+let onAdminSessionExpired = null
+
+/** Registra o que fazer quando o servidor recusa a sessão atual do RH */
+export function setAdminSessionExpiredHandler(handler) {
+  onAdminSessionExpired = handler
+}
+
+// Só encerra a sessão se o token recusado ainda for o atual: um 401 atrasado da
+// sessão anterior não pode derrubar o login que acabou de ser feito.
+function handleAdminUnauthorized(rejectedToken) {
+  if (!rejectedToken || rejectedToken !== getAdminToken()) return
+  clearAdminAuth()
+  onAdminSessionExpired?.()
 }
 
 async function apiFetch(path, options = {}) {
@@ -33,10 +90,15 @@ async function apiFetch(path, options = {}) {
     ...(options.headers || {}),
   }
 
+  const isAdminRequest =
+    path !== '/admin/login' && (path.startsWith('/admin') || path.startsWith('/talent-pool/candidates'))
+  let adminTokenUsed = null
+
   // Se nenhum header de Autorização foi explicitamente passado:
   if (!headers['Authorization']) {
     const adminToken = getAdminToken()
-    if (adminToken && (path.startsWith('/admin') || path.startsWith('/talent-pool/candidates'))) {
+    if (adminToken && isAdminRequest) {
+      adminTokenUsed = adminToken
       headers['Authorization'] = `Bearer ${adminToken}`
     } else {
       const candToken = getCandidateToken()
@@ -46,24 +108,30 @@ async function apiFetch(path, options = {}) {
     }
   }
 
+  let res
   try {
-    const res = await fetch(`${API_BASE}${path}`, {
+    res = await fetch(`${API_BASE}${path}`, {
+      ...(adminTokenUsed ? { signal: adminSessionController.signal } : {}),
       ...options,
       headers,
     })
-
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({ message: `HTTP ${res.status}` }))
-      throw new Error(err.message || `Erro ${res.status}`)
-    }
-
-    return await res.json()
   } catch (err) {
-    if (err.name === 'TypeError' && err.message.includes('fetch')) {
-      throw new Error('Não foi possível conectar ao servidor. Verifique se o serviço está rodando.')
+    if (err.name === 'AbortError') {
+      const aborted = new ApiError('A sessão foi encerrada antes da conclusão desta operação.', 0)
+      aborted.name = 'AbortError'
+      throw aborted
     }
-    throw err
+    // A mensagem de falha de rede varia por navegador ("Failed to fetch", "Load failed"...)
+    throw new ApiError('Não foi possível conectar ao servidor. Verifique sua conexão e tente novamente.', 0)
   }
+
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({}))
+    if (res.status === 401 && adminTokenUsed) handleAdminUnauthorized(adminTokenUsed)
+    throw new ApiError(err.message || err.error || `Erro ${res.status} ao se comunicar com o servidor.`, res.status)
+  }
+
+  return res.json()
 }
 
 // ─── Rotas Públicas ─────────────────────────────────────────────
@@ -113,17 +181,14 @@ export function generateRequestId() {
  * - Log seguro no console em modo desenvolvimento (apenas requestId, sem dados sensíveis)
  */
 export async function submitFormDataWithResilience(endpoint, formData, options = {}) {
-  const {
-    timeoutMs = 75000,
-    extraHeaders = {},
-  } = options
+  const { timeoutMs = 75000, extraHeaders = {} } = options
 
   const requestId = generateRequestId()
 
   // Registrar tentativa no console apenas em modo desenvolvimento e de forma estritamente segura
   const isDev = Boolean(
     (typeof import.meta !== 'undefined' && import.meta.env?.DEV) ||
-    (typeof window !== 'undefined' && ['localhost', '127.0.0.1'].includes(window.location.hostname))
+      (typeof window !== 'undefined' && ['localhost', '127.0.0.1'].includes(window.location.hostname))
   )
   if (isDev) {
     console.debug('registration_request_id', requestId)
@@ -161,9 +226,7 @@ export async function submitFormDataWithResilience(endpoint, formData, options =
       }
 
       if (res.status === 429) {
-        throw new Error(
-          'Muitas tentativas em pouco tempo.\n\nAguarde alguns instantes e tente novamente.'
-        )
+        throw new Error('Muitas tentativas em pouco tempo.\n\nAguarde alguns instantes e tente novamente.')
       }
 
       if (res.status >= 500) {
@@ -174,7 +237,8 @@ export async function submitFormDataWithResilience(endpoint, formData, options =
 
       // HTTP 400, 422: Erros de validação
       const errorData = await res.json().catch(() => ({}))
-      const apiMessage = errorData.error || errorData.message || (Array.isArray(errorData.errors) ? errorData.errors.join(', ') : '')
+      const apiMessage =
+        errorData.error || errorData.message || (Array.isArray(errorData.errors) ? errorData.errors.join(', ') : '')
       if (apiMessage) {
         throw new Error(apiMessage)
       }
@@ -253,6 +317,21 @@ export async function adminLogin(username, password) {
   return data
 }
 
+/**
+ * Encerra a sessão do RH: limpa o estado local imediatamente e pede ao servidor
+ * que revogue o token. Sem rede, a sessão local termina do mesmo jeito.
+ */
+export function adminLogout() {
+  const token = getAdminToken()
+  clearAdminAuth()
+  if (!token) return
+  fetch(`${API_BASE}/admin/logout`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}` },
+    keepalive: true,
+  }).catch(() => {})
+}
+
 /** Métricas do Dashboard */
 export async function adminGetStats() {
   return apiFetch('/admin/stats')
@@ -265,6 +344,11 @@ export async function adminGetJobs({ status = '', search = '' } = {}) {
   if (search) params.set('search', search)
   const qs = params.toString() ? `?${params}` : ''
   return apiFetch(`/admin/jobs${qs}`)
+}
+
+/** Detalhe completo de uma vaga para edição no painel (qualquer status) */
+export async function adminGetJob(id) {
+  return apiFetch(`/admin/jobs/${id}`)
 }
 
 /** Criar nova vaga */
@@ -322,6 +406,7 @@ async function requestAttachmentDownloadUrl(id, { asAdmin }) {
   })
   const data = await res.json().catch(() => ({}))
   if (!res.ok) {
+    if (res.status === 401 && asAdmin) handleAdminUnauthorized(token)
     throw new Error(data.message || 'Não foi possível gerar o link de download.')
   }
 
@@ -455,16 +540,23 @@ export function getCandidateUser() {
   }
 }
 
+// Avisa o cabeçalho público, que exibe o nome do candidato conectado
+function notifyCandidateSessionChange() {
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event('ael:candidate-session'))
+}
+
 export function setCandidateAuth(token, user) {
   localStorage.setItem('ael_candidate_token', token)
   if (user) {
     localStorage.setItem('ael_candidate_user', JSON.stringify(user))
   }
+  notifyCandidateSessionChange()
 }
 
 export function clearCandidateAuth() {
   localStorage.removeItem('ael_candidate_token')
   localStorage.removeItem('ael_candidate_user')
+  notifyCandidateSessionChange()
 }
 
 /** Login do candidato com e-mail e senha */

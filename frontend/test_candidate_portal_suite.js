@@ -16,9 +16,10 @@ import http from 'http'
 import mysql from 'mysql2/promise'
 import path from 'path'
 import { fileURLToPath } from 'url'
+import { API_URL, TEST_DB } from './test_env.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
-const BASE_URL = 'http://localhost:3001'
+const BASE_URL = API_URL
 const EMAIL_TAG = 'candidatesuite.auditoria@example.com'
 
 async function request(urlPath, options = {}) {
@@ -66,7 +67,7 @@ function buildMultipart(fields = {}, files = {}) {
 }
 
 async function getDb() {
-  return mysql.createConnection({ host: 'localhost', port: 3306, user: 'ael_dev', password: 'ael_dev_2024', database: 'cats' })
+  return mysql.createConnection(TEST_DB)
 }
 
 async function run() {

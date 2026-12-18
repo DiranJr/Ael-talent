@@ -10,8 +10,9 @@ import {
   adminSetUserStatus,
   adminUpdateUser,
   getAdminUser,
+  isSessionInterrupted,
 } from '../../api.js'
-import { renderAdminLayout } from '../../components/AdminLayout.js'
+import { bindAdminLayoutEvents, renderAdminLayout, renderAdminLoadError } from '../../components/AdminLayout.js'
 import { showToast } from '../../components/Toast.js'
 
 function escHtml(str) {
@@ -36,11 +37,17 @@ export async function renderAdminUsers(params, appEl) {
       const res = await adminGetUsers()
       users = res.users || []
     } catch (err) {
-      showToast({ title: 'Erro', message: err.message || 'Erro ao carregar equipe.', type: 'error' })
-    } finally {
-      isLoading = false
-      render()
+      if (!appEl.isConnected || isSessionInterrupted(err)) return
+      renderAdminLoadError(appEl, err, {
+        title: 'Equipe & Recrutadores',
+        activeRoute: '/admin/users',
+        onRetry: () => renderAdminUsers(params, appEl),
+      })
+      return
     }
+    if (!appEl.isConnected) return
+    isLoading = false
+    render()
   }
 
   function render() {
@@ -55,6 +62,7 @@ export async function renderAdminUsers(params, appEl) {
       `,
         { title: 'Equipe & Recrutadores', activeRoute: '/admin/users' }
       )
+      bindAdminLayoutEvents(appEl)
       return
     }
 
@@ -153,7 +161,7 @@ export async function renderAdminUsers(params, appEl) {
                     }
                     <div style="display: flex; align-items: center; gap: 0.5rem; color: var(--ael-green-base); font-weight: 600; margin-top: 0.25rem;">
                       <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect width="20" height="14" x="2" y="7" rx="2" ry="2"/><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"/></svg>
-                      <span>${u.active_jobs_count || 0} vaga(s) ativa(s) sob gestão</span>
+                      <span>${Number(u.active_jobs_count) || 0} vaga(s) ativa(s) sob gestão</span>
                     </div>
                   </div>
                 </div>
@@ -162,16 +170,16 @@ export async function renderAdminUsers(params, appEl) {
                   isSuperAdmin
                     ? `
                   <div style="display: flex; gap: 0.5rem; justify-content: flex-end; border-top: 1px solid var(--ael-line); padding-top: 0.875rem; margin-top: 0.5rem;">
-                    <button class="admin-action-btn btn-edit-user" data-id="${u.user_id}">
+                    <button class="admin-action-btn btn-edit-user" data-id="${escHtml(u.user_id)}">
                       ✏️ Editar / Senha
                     </button>
                     ${
                       !isSelf
                         ? `
-                      <button class="admin-action-btn btn-toggle-user" data-id="${u.user_id}" data-name="${escHtml(u.full_name)}" data-active="${isUserActive ? '1' : '0'}">
+                      <button class="admin-action-btn btn-toggle-user" data-id="${escHtml(u.user_id)}" data-name="${escHtml(u.full_name)}" data-active="${isUserActive ? '1' : '0'}">
                         ${isUserActive ? '⏸ Desativar' : '▶️ Reativar'}
                       </button>
-                      <button class="admin-action-btn btn-danger btn-delete-user" data-id="${u.user_id}" data-name="${escHtml(u.full_name)}">
+                      <button class="admin-action-btn btn-danger btn-delete-user" data-id="${escHtml(u.user_id)}" data-name="${escHtml(u.full_name)}">
                         🗑 Excluir
                       </button>
                     `
@@ -263,6 +271,7 @@ export async function renderAdminUsers(params, appEl) {
       topActionsHtml: topActions,
     })
 
+    bindAdminLayoutEvents(appEl)
     bindEvents()
   }
 
@@ -344,6 +353,7 @@ export async function renderAdminUsers(params, appEl) {
           })
           loadData()
         } catch (err) {
+          if (isSessionInterrupted(err)) return
           showToast({ title: 'Erro', message: err.message || `Erro ao ${action} usuário.`, type: 'error' })
         }
       })
@@ -362,6 +372,7 @@ export async function renderAdminUsers(params, appEl) {
             showToast({ title: 'Sucesso', message: 'Usuário removido.', type: 'success' })
             loadData()
           } catch (err) {
+            if (isSessionInterrupted(err)) return
             showToast({ title: 'Erro', message: err.message || 'Erro ao excluir usuário.', type: 'error' })
           }
         }
@@ -400,6 +411,7 @@ export async function renderAdminUsers(params, appEl) {
         closeModal()
         loadData()
       } catch (err) {
+        if (isSessionInterrupted(err)) return
         showToast({ title: 'Erro', message: err.message || 'Falha ao salvar usuário.', type: 'error' })
       } finally {
         submitBtn.disabled = false

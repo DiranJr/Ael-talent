@@ -40,11 +40,16 @@ export const passwordResetLimiter = rateLimit({
 
 /**
  * Limitador para login administrativo do RH
- * Em produção: 10 requisições a cada 15 minutos por IP
+ * Em produção: 10 tentativas MALSUCEDIDAS a cada 15 minutos por IP
  * Em desenvolvimento: 500 requisições
+ *
+ * Logins bem-sucedidos não consomem a cota: a equipe de RH compartilha o mesmo
+ * IP de saída do escritório e ciclos normais de logout/login bloqueavam todos.
+ * A proteção contra força bruta (senhas erradas) permanece igual.
  */
 export const adminAuthLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
+  skipSuccessfulRequests: true,
   max: process.env.NODE_ENV === 'production' ? 10 : 500,
   standardHeaders: true,
   legacyHeaders: false,
@@ -70,6 +75,54 @@ export const registrationLimiter = rateLimit({
   },
 })
 
+const testBypass = (req) => isTestEnv() && req.headers['x-test-bypass'] === 'ael-test-suite'
+
+/**
+ * Candidatura pública sem login (POST /api/apply). Contador próprio, separado
+ * do cadastro. Em produção: 30 envios a cada 15 minutos por IP.
+ */
+export const applyLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: process.env.NODE_ENV === 'production' ? 30 : 1000,
+  standardHeaders: true,
+  legacyHeaders: false,
+  skip: testBypass,
+  message: {
+    error: 'Limite de envios atingido. Aguarde alguns minutos antes de tentar novamente.',
+  },
+})
+
+/**
+ * Consulta "este e-mail já tem cadastro?" (GET /api/talent-pool/lookup): sem
+ * limite, permitiria descobrir em massa quem se candidatou. O cadastro faz
+ * poucas consultas, então 30 a cada 15 minutos por IP não atrapalha o uso normal.
+ */
+export const lookupLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: process.env.NODE_ENV === 'production' ? 30 : 1000,
+  standardHeaders: true,
+  legacyHeaders: false,
+  skip: testBypass,
+  message: {
+    error: 'Muitas consultas em pouco tempo. Aguarde alguns minutos e tente novamente.',
+  },
+})
+
+/**
+ * Envio de foto e currículo pela Minha Área. Em produção: 20 envios a cada
+ * 15 minutos por IP, para que uploads repetidos não encham o disco.
+ */
+export const candidateUploadLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: process.env.NODE_ENV === 'production' ? 20 : 1000,
+  standardHeaders: true,
+  legacyHeaders: false,
+  skip: testBypass,
+  message: {
+    error: 'Limite de envios de arquivos atingido. Aguarde alguns minutos antes de tentar novamente.',
+  },
+})
+
 const emailRequestTimestamps = new Map()
 
 // Limpa entradas antigas a cada 10 minutos
@@ -91,7 +144,7 @@ if (typeof setInterval !== 'undefined') {
  * Trava de Cooldown de 60 segundos por e-mail e por IP
  */
 export function emailCooldownLimiter(req, res, next) {
-  if (req.headers['x-test-bypass'] === 'ael-test-suite') {
+  if (isTestEnv() && req.headers['x-test-bypass'] === 'ael-test-suite') {
     return next()
   }
 

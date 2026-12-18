@@ -23,6 +23,10 @@ services:
       - DB_PASS=${DB_PASS}
       - SESSION_SECRET=${SESSION_SECRET}
       - ADMIN_SESSION_SECRET=${ADMIN_SESSION_SECRET}
+      # Obrigatória em produção: sem ela a API não inicia (links dos e-mails usam este endereço)
+      - APP_URL=${APP_URL}
+      # Currículos e fotos: precisa ser o caminho do volume uploads_data montado acima
+      - UPLOAD_PATH=${UPLOAD_PATH:-/app/opencats/upload}
       - CORS_ORIGIN=${CORS_ORIGIN:-https://carreiras.aelengenharia.com.br}
       - TRUST_PROXY=${TRUST_PROXY:-1}
       - SMTP_HOST=${SMTP_HOST}

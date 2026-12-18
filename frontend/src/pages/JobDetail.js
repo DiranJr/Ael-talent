@@ -2,8 +2,17 @@ import { candidateGetMe, getCandidateToken, getJob, registerTalentPool } from '.
 import { openShareJobModal } from '../components/ShareJobModal.js'
 import { showToast } from '../components/Toast.js'
 import { navigate } from '../router.js'
+import { parseJobId } from '../utils/jobs.js'
+import { sanitizeHtml } from '../utils/safeHtml.js'
 
-export async function renderJobDetail({ id }, appEl) {
+export async function renderJobDetail({ id: rawId }, appEl) {
+  // ID da URL só segue adiante se for numérico; o resto vira "vaga não encontrada"
+  const id = parseJobId(rawId)
+  if (!id) {
+    appEl.innerHTML = notFoundState()
+    return
+  }
+
   // Skeleton estruturado imediato enquanto busca os dados da vaga
   appEl.innerHTML = renderJobDetailSkeleton()
 
@@ -16,6 +25,7 @@ export async function renderJobDetail({ id }, appEl) {
       getJob(id),
       token ? candidateGetMe().catch(() => null) : Promise.resolve(null),
     ])
+    if (!appEl.isConnected) return
     job = data.job || data
     if (meRes?.success && meRes.candidate) {
       candidateData = meRes.candidate
@@ -29,6 +39,9 @@ export async function renderJobDetail({ id }, appEl) {
     appEl.innerHTML = notFoundState()
     return
   }
+
+  // Links montados com o ID numérico devolvido pelo servidor
+  const jobId = parseJobId(job.joborder_id) || id
 
   const dept = job.department || job.departmentName || ''
   const location = [job.city, job.state].filter(Boolean).join(' — ') || job.location || ''
@@ -205,14 +218,14 @@ export async function renderJobDetail({ id }, appEl) {
                 </button>
 
                 <div style="text-align: center; margin-top: 0.75rem;">
-                  <a href="#/jobs/${id}/apply" style="font-size: 0.75rem; color: var(--ael-muted); text-decoration: underline;">
+                  <a href="#/jobs/${escHtml(jobId)}/apply" style="font-size: 0.75rem; color: var(--ael-muted); text-decoration: underline;">
                     Deseja atualizar dados do seu perfil antes de enviar?
                   </a>
                 </div>
               `
                       : `
                 <p>Preencha seus dados e envie seu currículo. Nossa equipe de RH avaliará seu perfil.</p>
-                <a href="#/jobs/${id}/apply" class="btn btn-primary btn-full btn-lg" id="open-apply-btn">
+                <a href="#/jobs/${escHtml(jobId)}/apply" class="btn btn-primary btn-full btn-lg" id="open-apply-btn">
                   Iniciar candidatura
                   <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none"
                     stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -286,7 +299,8 @@ export async function renderJobDetail({ id }, appEl) {
       payload.append('phone', candidateData.phone || '')
       payload.append('city', candidateData.city || '')
       payload.append('state', candidateData.state || 'PA')
-      payload.append('interest_area', job.department || candidateData.interest_area || 'Geral')
+      // Mantém as áreas salvas; o departamento da vaga só entra se não houver nenhuma
+      payload.append('interest_area', candidateData.interest_area || job.department || 'Geral')
       payload.append('desired_role', job.title || candidateData.desired_role || '')
       payload.append('job_id', id)
       payload.append('educations', JSON.stringify(candidateData.educations || []))
@@ -328,14 +342,16 @@ export async function renderJobDetail({ id }, appEl) {
   // Botão candidatura → página Apply
   document.getElementById('open-apply-btn')?.addEventListener('click', (e) => {
     e.preventDefault()
-    navigate(`/jobs/${id}/apply`)
+    navigate(`/jobs/${jobId}/apply`)
   })
 
   // Voltar
   document.getElementById('public-share-job-btn')?.addEventListener('click', () => {
     openShareJobModal({
       ...job,
-      joborder_id: id,
+      joborder_id: jobId,
+      // O endpoint público só devolve vagas publicadas
+      is_published: true,
       department_name: job.department || job.departmentName || 'Geral',
     })
   })
@@ -349,10 +365,10 @@ export async function renderJobDetail({ id }, appEl) {
 function renderDescription(text) {
   if (!text) return '<p style="color:var(--ael-muted);">Descrição não disponível.</p>'
 
-  // Se já contiver HTML, sanitizar levemente
+  // HTML vindo do OpenCATS: mantém só a formatação de texto
   const hasHtml = /<[a-z][\s\S]*>/i.test(text)
   if (hasHtml) {
-    return `<div>${text}</div>`
+    return `<div>${sanitizeHtml(text)}</div>`
   }
 
   // Texto plano → converter quebras em parágrafos
@@ -370,7 +386,7 @@ function errorState(msg) {
         <div class="empty-state">
           <div class="empty-state-icon">${alertIcon()}</div>
           <h3>Erro ao carregar vaga</h3>
-          <p>${msg}</p>
+          <p>${escHtml(msg)}</p>
           <a href="#/" class="btn btn-primary">Voltar às vagas</a>
         </div>
       </div>

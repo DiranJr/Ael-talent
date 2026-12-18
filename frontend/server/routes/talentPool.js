@@ -5,7 +5,16 @@
  */
 
 import express from 'express'
-import { candidateAuth } from '../auth/candidateAuth.js'
+import {
+  categoryKey,
+  fitsExtraFieldValue,
+  MAX_ITEM_LENGTH,
+  MAX_LIST_ITEMS,
+  parseCnh,
+  parseList,
+  serializeList,
+} from '../../src/utils/categories.js'
+import { candidateAuth, getCandidateSessionError } from '../auth/candidateAuth.js'
 import { dummyPasswordVerify, hashPassword, validatePasswordPolicy, verifyPassword } from '../auth/password.js'
 import { authLimiter, emailCooldownLimiter, passwordResetLimiter, registrationLimiter } from '../auth/rateLimit.js'
 import { generateResetToken, hashResetToken, signCandidateToken, verifyCandidateToken } from '../auth/tokens.js'
@@ -16,6 +25,8 @@ import {
   formatCandidateProfile,
   formatWhatsAppUrl,
   getCandidateExtraFields,
+  isJobPublished,
+  photoUrl,
   STATUS_MAP,
   saveCandidateAttachment,
   saveCandidateExtraField,
@@ -25,8 +36,36 @@ import {
 } from '../helpers.js'
 import { upload, validateUploadedFile } from '../upload.js'
 import { adminAuth } from './admin.js'
+import { getInterestAreas } from './jobs.js'
 
 const router = express.Router()
+
+// Validade do código de verificação enviado por e-mail (o mesmo prazo informado no e-mail)
+const RESET_CODE_TTL_MINUTES = 15
+
+// Helper: normaliza campo de múltipla escolha recebido como texto ("A; B") ou chave repetida.
+// Retorna { items } — lista vazia quando o campo não foi enviado — ou { error } em PT-BR.
+function readMultiValueField(value, label) {
+  const parts = value === undefined || value === null ? [] : [value].flat()
+  if (parts.some((part) => typeof part !== 'string')) {
+    return { error: `Formato inválido para o campo ${label}.` }
+  }
+
+  // Barra textos gigantes antes de processá-los (o processamento bloquearia a API inteira)
+  const rawLength = parts.reduce((total, part) => total + part.length, 0)
+  if (parts.length > MAX_LIST_ITEMS || rawLength > MAX_LIST_ITEMS * (MAX_ITEM_LENGTH + 2)) {
+    return { error: `O campo ${label} excede o tamanho permitido.` }
+  }
+
+  const items = parseList(parts)
+  if (items.length > MAX_LIST_ITEMS) {
+    return { error: `Selecione no máximo ${MAX_LIST_ITEMS} opções em ${label}.` }
+  }
+  if (items.some((item) => item.length > MAX_ITEM_LENGTH)) {
+    return { error: `Cada opção de ${label} deve ter no máximo ${MAX_ITEM_LENGTH} caracteres.` }
+  }
+  return { items }
+}
 
 // Helper: formata objeto completo do candidato para resposta
 async function getFormattedCandidate(db, candidateId) {
@@ -65,15 +104,8 @@ async function getFormattedCandidate(db, candidateId) {
     [candidateId]
   )
 
-  const [activities] = await db.query(
-    `SELECT activity_id, notes, date_created
-     FROM activity
-     WHERE data_item_type = 100 AND data_item_id = ?
-     ORDER BY date_created DESC LIMIT 20`,
-    [candidateId]
-  )
-
-  return formatCandidateProfile(c, extras, apps, attachments, activities)
+  // O histórico de atividades (observações internas do RH) não é enviado ao candidato
+  return formatCandidateProfile(c, extras, apps, attachments)
 }
 
 // ============================================================================
@@ -129,7 +161,10 @@ router.post('/login', authLimiter, async (req, res) => {
 
     const c = candRows[0]
     const [authRows] = await db.query(
-      'SELECT id, password_hash, failed_attempts, locked_until FROM candidate_auth WHERE candidate_id = ? LIMIT 1',
+      `SELECT id, password_hash, failed_attempts, locked_until,
+              (locked_until IS NOT NULL AND locked_until > NOW()) AS is_locked,
+              GREATEST(0, TIMESTAMPDIFF(SECOND, NOW(), locked_until)) AS lock_remaining_s
+       FROM candidate_auth WHERE candidate_id = ? LIMIT 1`,
       [c.candidate_id]
     )
 
@@ -145,8 +180,10 @@ router.post('/login', authLimiter, async (req, res) => {
     const auth = authRows[0]
 
     // Verificação de bloqueio por tentativas consecutivas (Lockout de 15 minutos)
-    if (auth.locked_until && new Date(auth.locked_until) > new Date()) {
-      const remainingMin = Math.ceil((new Date(auth.locked_until).getTime() - Date.now()) / (60 * 1000))
+    // Comparação feita no SQL (locked_until é gravado com NOW() do banco, que pode
+    // estar em outro fuso que o da API)
+    if (Number(auth.is_locked)) {
+      const remainingMin = Math.max(1, Math.ceil(Number(auth.lock_remaining_s) / 60))
       return sendError(
         res,
         `Conta temporariamente bloqueada por excesso de tentativas. Tente novamente em ${remainingMin} minuto(s).`,
@@ -161,13 +198,15 @@ router.post('/login', authLimiter, async (req, res) => {
     const passwordMatch = verifyPassword(password, auth.password_hash)
 
     if (!passwordMatch) {
-      const failedAttempts = (auth.failed_attempts || 0) + 1
-      let lockSql = 'failed_attempts = ?'
+      // Bloqueio já vencido zera a contagem: sem isso, um erro a cada 15 min manteria a conta travada
+      const previousFailures = auth.locked_until ? 0 : auth.failed_attempts || 0
+      const failedAttempts = previousFailures + 1
+      let lockSql = 'failed_attempts = ?, locked_until = NULL'
       const lockParams = [failedAttempts]
 
       // Bloqueia por 15 minutos após 5 tentativas consecutivas
       if (failedAttempts >= 5) {
-        lockSql += ', locked_until = DATE_ADD(NOW(), INTERVAL 15 MINUTE)'
+        lockSql = 'failed_attempts = ?, locked_until = DATE_ADD(NOW(), INTERVAL 15 MINUTE)'
       }
 
       await db.query(`UPDATE candidate_auth SET ${lockSql} WHERE candidate_id = ?`, [...lockParams, c.candidate_id])
@@ -246,7 +285,8 @@ router.post('/set-password', authLimiter, async (req, res) => {
     if (authHeader?.startsWith('Bearer ')) {
       const token = authHeader.split(' ')[1]
       const payload = verifyCandidateToken(token)
-      if (payload?.candidate_id === c.candidate_id) {
+      // Token de sessão encerrada (senha trocada, cadastro inativo) não autoriza a troca
+      if (payload?.candidate_id === c.candidate_id && !(await getCandidateSessionError(db, payload))) {
         isAuthorized = true
       }
     }
@@ -330,7 +370,7 @@ router.post('/forgot-password', passwordResetLimiter, emailCooldownLimiter, asyn
     if (candRows.length > 0) {
       const c = candRows[0]
       candidateName = `${c.first_name || ''} ${c.last_name || ''}`.trim()
-      const { code, tokenHash, expiresAt } = generateResetToken()
+      const { code, tokenHash } = generateResetToken()
 
       const [authRows] = await db.query('SELECT id FROM candidate_auth WHERE candidate_id = ? LIMIT 1', [
         c.candidate_id,
@@ -340,15 +380,15 @@ router.post('/forgot-password', passwordResetLimiter, emailCooldownLimiter, asyn
         await db.query(
           `UPDATE candidate_auth SET
             reset_token_hash = ?,
-            reset_token_expires_at = ?
+            reset_token_expires_at = DATE_ADD(NOW(), INTERVAL ${RESET_CODE_TTL_MINUTES} MINUTE)
            WHERE candidate_id = ?`,
-          [tokenHash, expiresAt, c.candidate_id]
+          [tokenHash, c.candidate_id]
         )
       } else {
         await db.query(
           `INSERT INTO candidate_auth (candidate_id, password_hash, reset_token_hash, reset_token_expires_at, created_at, updated_at)
-           VALUES (?, '', ?, ?, NOW(), NOW())`,
-          [c.candidate_id, tokenHash, expiresAt]
+           VALUES (?, '', ?, DATE_ADD(NOW(), INTERVAL ${RESET_CODE_TTL_MINUTES} MINUTE), NOW(), NOW())`,
+          [c.candidate_id, tokenHash]
         )
       }
 
@@ -411,7 +451,7 @@ router.post('/first-access', passwordResetLimiter, emailCooldownLimiter, async (
     if (candRows.length > 0) {
       const c = candRows[0]
       candidateName = `${c.first_name || ''} ${c.last_name || ''}`.trim()
-      const { code, tokenHash, expiresAt } = generateResetToken()
+      const { code, tokenHash } = generateResetToken()
 
       const [authRows] = await db.query('SELECT id FROM candidate_auth WHERE candidate_id = ? LIMIT 1', [
         c.candidate_id,
@@ -421,15 +461,15 @@ router.post('/first-access', passwordResetLimiter, emailCooldownLimiter, async (
         await db.query(
           `UPDATE candidate_auth SET
             reset_token_hash = ?,
-            reset_token_expires_at = ?
+            reset_token_expires_at = DATE_ADD(NOW(), INTERVAL ${RESET_CODE_TTL_MINUTES} MINUTE)
            WHERE candidate_id = ?`,
-          [tokenHash, expiresAt, c.candidate_id]
+          [tokenHash, c.candidate_id]
         )
       } else {
         await db.query(
           `INSERT INTO candidate_auth (candidate_id, password_hash, reset_token_hash, reset_token_expires_at, created_at, updated_at)
-           VALUES (?, '', ?, ?, NOW(), NOW())`,
-          [c.candidate_id, tokenHash, expiresAt]
+           VALUES (?, '', ?, DATE_ADD(NOW(), INTERVAL ${RESET_CODE_TTL_MINUTES} MINUTE), NOW(), NOW())`,
+          [c.candidate_id, tokenHash]
         )
       }
 
@@ -589,10 +629,8 @@ router.post(
         city,
         state,
         linkedin,
-        interest_area,
         desired_role,
         travel_availability,
-        driver_license,
         can_relocate,
         desired_pay,
         experience_years,
@@ -668,6 +706,25 @@ router.post(
         return sendError(res, 'E-mail inválido.', 400)
       }
 
+      // Categorias de múltipla escolha (áreas de interesse e CNH)
+      const areasField = readMultiValueField(req.body.interest_area, 'Áreas de Interesse')
+      const cnhField = readMultiValueField(req.body.driver_license, 'CNH')
+      if (areasField.error || cnhField.error) {
+        await conn.rollback()
+        return sendError(res, areasField.error || cnhField.error, 400)
+      }
+      if (req.body.interest_area !== undefined && !areasField.items.length) {
+        await conn.rollback()
+        return sendError(res, 'Selecione pelo menos uma área de interesse.', 400)
+      }
+      const interestArea = serializeList(areasField.items)
+      const driverLicense = serializeList(parseCnh(cnhField.items))
+      // Nunca deixa o banco truncar a lista: o valor tem de caber inteiro em extra_field.value
+      if (!fitsExtraFieldValue(interestArea) || !fitsExtraFieldValue(driverLicense)) {
+        await conn.rollback()
+        return sendError(res, 'As opções selecionadas excedem o tamanho máximo permitido.', 400)
+      }
+
       const cleanPhone = phone.trim()
       const cleanFirst = first_name.trim()
       const cleanLast = last_name.trim()
@@ -684,11 +741,15 @@ router.post(
       // Verifica se o usuário enviou um token válido de autenticação
       const authHeader = req.headers.authorization
       let authenticatedCandidateId = null
+      // Sessão com assinatura válida mas encerrada (senha trocada em outro aparelho / inativo)
+      let revokedSession = null
       if (authHeader?.startsWith('Bearer ')) {
         const token = authHeader.split(' ')[1]
         const payload = verifyCandidateToken(token)
         if (payload?.candidate_id) {
-          authenticatedCandidateId = payload.candidate_id
+          const sessionError = await getCandidateSessionError(conn, payload)
+          if (sessionError) revokedSession = { candidateId: payload.candidate_id, message: sessionError }
+          else authenticatedCandidateId = payload.candidate_id
         }
       }
 
@@ -699,6 +760,10 @@ router.post(
         // Se o e-mail já existe e quem está enviando NÃO é o candidato autenticado:
         if (!authenticatedCandidateId || Number(authenticatedCandidateId) !== Number(existing[0].candidate_id)) {
           await conn.rollback()
+          // O próprio candidato com a sessão encerrada: pede novo login em vez do aviso de e-mail duplicado
+          if (revokedSession && Number(revokedSession.candidateId) === Number(existing[0].candidate_id)) {
+            return sendError(res, revokedSession.message, 401)
+          }
           return sendError(
             res,
             'Este e-mail já possui cadastro em nosso sistema. Por favor, acesse a Área do Candidato para entrar com sua senha ou recuperar seu acesso.',
@@ -714,10 +779,10 @@ router.post(
           phone_cell = ?,
           city = ?,
           state = ?,
-          web_site = ?,
+          web_site = IF(?, ?, web_site),
           current_employer = COALESCE(NULLIF(?, ''), current_employer),
           desired_pay = COALESCE(NULLIF(?, ''), desired_pay),
-          can_relocate = ?,
+          can_relocate = IF(?, ?, can_relocate),
           notes = COALESCE(NULLIF(?, ''), notes),
           key_skills = COALESCE(NULLIF(?, ''), key_skills),
           date_modified = NOW()
@@ -728,9 +793,12 @@ router.post(
             cleanPhone,
             city?.trim() || null,
             state?.trim()?.toUpperCase() || null,
+            // Campos ausentes na requisição (ex.: candidatura em 1 clique) preservam o valor salvo
+            linkedin !== undefined ? 1 : 0,
             linkedin?.trim() || null,
             mainEmployer.trim(),
             desired_pay?.trim() || '',
+            can_relocate !== undefined ? 1 : 0,
             can_relocate === '1' || can_relocate === true || can_relocate === 'true' ? 1 : 0,
             notes?.trim() || '',
             Array.isArray(key_skills) ? key_skills.join(', ') : key_skills?.trim() || '',
@@ -767,10 +835,10 @@ router.post(
       // 2. EXTRA FIELDS
       const primaryEducation = educationsList[0] || {}
       const extraFieldsMap = {
-        'Area de Interesse': interest_area?.trim() || null,
+        'Area de Interesse': interestArea || null,
         'Cargo Desejado': desired_role?.trim() || null,
         'Disponibilidade para Viagens': travel_availability?.trim() || null,
-        CNH: driver_license?.trim() || null,
+        CNH: driverLicense || null,
         Escolaridade: primaryEducation.level || req.body.education_level || null,
         Curso: primaryEducation.course || req.body.course || null,
         'Instituicao de Ensino': primaryEducation.institution || req.body.institution || null,
@@ -835,10 +903,11 @@ router.post(
       if (job_id) {
         const jobId = parseInt(job_id)
         if (jobId) {
-          const [jobCheck] = await conn.query('SELECT title, status, public FROM joborder WHERE joborder_id = ?', [
-            jobId,
-          ])
-          const jobIsOpen = jobCheck.length > 0 && (jobCheck[0].status === 'Active-Share' || jobCheck[0].public === 1)
+          const [jobCheck] = await conn.query(
+            'SELECT title, status, public, is_admin_hidden FROM joborder WHERE joborder_id = ?',
+            [jobId]
+          )
+          const jobIsOpen = jobCheck.length > 0 && isJobPublished(jobCheck[0])
           if (jobIsOpen) {
             appliedJobTitle = jobCheck[0].title
 
@@ -877,8 +946,8 @@ router.post(
       const activityNote = appliedJobTitle
         ? `Candidatura enviada para a vaga "${appliedJobTitle}" e perfil registrado no Banco de Talentos.`
         : isNew
-          ? `Cadastro realizado no Banco de Talentos A&L (Área: ${interest_area || 'Geral'})`
-          : `Perfil atualizado no Banco de Talentos A&L (Área: ${interest_area || 'Geral'})`
+          ? `Cadastro realizado no Banco de Talentos A&L (Área: ${interestArea || 'Geral'})`
+          : `Perfil atualizado no Banco de Talentos A&L (Área: ${interestArea || 'Geral'})`
 
       await conn.query(
         `INSERT INTO activity (
@@ -946,14 +1015,23 @@ router.post('/photo', candidateAuth, upload.single('photo'), async (req, res) =>
     return sendError(res, v.error || 'Arquivo de foto inválido.', 400)
   }
 
+  // Transação: a troca (DELETE antigo + INSERT novo + extra_field) é atômica, então
+  // uma falha no meio não deixa o banco apontando para um arquivo que a limpeza
+  // de uploads (cleanupUploadsOnFinish) vai apagar.
   const db = await getDb()
+  const conn = await db.getConnection()
   try {
-    const photoId = await saveCandidatePhoto(db, req.candidate.candidate_id, req.file)
-    const photo_url = `/api/attachments/${photoId}/download`
+    await conn.beginTransaction()
+    const photoId = await saveCandidatePhoto(conn, req.candidate.candidate_id, req.file)
+    await conn.commit()
+    const photo_url = photoUrl(photoId)
     return sendSuccess(res, { photo_id: photoId, photo_url }, 'Foto de perfil atualizada com sucesso!')
   } catch (err) {
+    await conn.rollback().catch(() => {})
     console.error('Erro ao salvar foto de perfil:', err)
     return sendError(res, 'Erro ao salvar foto de perfil.', 500)
+  } finally {
+    conn.release()
   }
 })
 
@@ -1005,16 +1083,22 @@ router.post('/resume', candidateAuth, upload.single('resume'), async (req, res) 
   }
 
   const db = await getDb()
+  const conn = await db.getConnection()
   try {
-    const resumeId = await saveCandidateAttachment(db, req.candidate.candidate_id, req.file)
+    await conn.beginTransaction()
+    const resumeId = await saveCandidateAttachment(conn, req.candidate.candidate_id, req.file)
+    await conn.commit()
     return sendSuccess(
       res,
       { resume_attachment_id: resumeId, resume_filename: req.file.originalname },
       'Currículo atualizado com sucesso!'
     )
   } catch (err) {
+    await conn.rollback().catch(() => {})
     console.error('Erro ao salvar currículo:', err)
     return sendError(res, 'Erro ao salvar currículo.', 500)
+  } finally {
+    conn.release()
   }
 })
 
@@ -1064,14 +1148,23 @@ router.get('/candidates', adminAuth, async (req, res) => {
     }
 
     if (area?.trim()) {
+      // Área da lista oficial: compara com cada item do valor salvo ("A; B"), aceitando também
+      // o que o RH digita no OpenCATS ("A;B", "A ; B").
+      // Texto livre (ex.: "Segurança"): mantém a busca parcial.
+      const areaKey = categoryKey(area)
+      const isListedArea = (await getInterestAreas(db)).some((item) => categoryKey(item) === areaKey)
+      const areaCondition = isListedArea
+        ? `LOCATE(CONCAT(';', ?, ';'), CONCAT(';', REGEXP_REPLACE(TRIM(ef_area.value), '[[:space:]]*;[[:space:]]*', ';'), ';')) > 0`
+        : 'ef_area.value LIKE ?'
+
       whereClauses.push(`EXISTS (
         SELECT 1 FROM extra_field ef_area
         WHERE ef_area.data_item_id = c.candidate_id
           AND ef_area.data_item_type = 100
           AND ef_area.field_name = 'Area de Interesse'
-          AND ef_area.value LIKE ?
+          AND ${areaCondition}
       )`)
-      params.push(`%${area.trim()}%`)
+      params.push(isListedArea ? area.trim() : `%${area.trim()}%`)
     }
 
     if (experience?.trim()) {
@@ -1215,7 +1308,7 @@ router.get('/candidates', adminAuth, async (req, res) => {
         date_created: c.date_created,
         attachment_id: c.attachment_id,
         photo_attachment_id: c.photo_attachment_id || null,
-        photo_url: c.photo_attachment_id ? `/api/attachments/${c.photo_attachment_id}/download` : null,
+        photo_url: c.photo_attachment_id ? photoUrl(c.photo_attachment_id) : null,
         applied_jobs_titles: c.applied_jobs_titles,
         total_applications: c.total_applications || 0,
 
@@ -1276,21 +1369,35 @@ router.get('/candidates/:id', adminAuth, async (req, res) => {
 router.post('/candidates/:id/assign-job', adminAuth, async (req, res) => {
   try {
     const db = await getDb()
-    const candidateId = parseInt(req.params.id)
-    const { joborder_id, status } = req.body
+    const candidateId = /^\d{1,10}$/.test(String(req.params.id)) ? Number(req.params.id) : 0
+    const joborder_id = /^\d{1,10}$/.test(String(req.body?.joborder_id ?? '')) ? Number(req.body.joborder_id) : 0
+    const { status } = req.body || {}
 
     if (!candidateId || !joborder_id) {
       return sendError(res, 'Informe o ID do candidato e o ID da vaga.', 400)
     }
 
+    const initialStatus = status === undefined || status === null || status === '' ? 100 : Number(status)
+    if (!Object.hasOwn(STATUS_MAP, initialStatus)) {
+      return sendError(res, 'Etapa do processo seletivo inválida.', 400)
+    }
+
+    const [jobInfo] = await db.query('SELECT title, recruiter FROM joborder WHERE joborder_id = ?', [joborder_id])
+    if (!jobInfo.length) return sendError(res, 'Vaga não encontrada.', 404)
+    // Recrutador só vincula candidatos às próprias vagas (ou às sem recrutador)
+    const { recruiter } = jobInfo[0]
+    if ((req.adminUser?.access_level || 0) < 400 && recruiter && recruiter !== req.adminUser?.user_id) {
+      return sendError(res, 'Você não tem permissão para vincular candidatos a esta vaga.', 403)
+    }
+    const [candidateRows] = await db.query('SELECT candidate_id FROM candidate WHERE candidate_id = ?', [candidateId])
+    if (!candidateRows.length) return sendError(res, 'Candidato não encontrado.', 404)
+
     const [check] = await db.query(
-      'SELECT candidate_joborder_id FROM candidate_joborder WHERE candidate_id = ? AND joborder_id = ?',
+      'SELECT candidate_joborder_id, status FROM candidate_joborder WHERE candidate_id = ? AND joborder_id = ?',
       [candidateId, joborder_id]
     )
 
-    const initialStatus = parseInt(status) || 100
-    const [jobInfo] = await db.query('SELECT title FROM joborder WHERE joborder_id = ?', [joborder_id])
-    const jobTitle = jobInfo[0]?.title || `#${joborder_id}`
+    const jobTitle = jobInfo[0].title || `#${joborder_id}`
 
     if (check.length > 0) {
       const existing = check[0]
@@ -1302,8 +1409,8 @@ router.post('/candidates/:id/assign-job', adminAuth, async (req, res) => {
       await db.query(
         `INSERT INTO candidate_joborder_status_history (
           candidate_id, joborder_id, date, status_from, status_to
-        ) VALUES (?, ?, NOW(), 0, ?)`,
-        [candidateId, joborder_id, initialStatus]
+        ) VALUES (?, ?, NOW(), ?, ?)`,
+        [candidateId, joborder_id, existing.status || 0, initialStatus]
       )
 
       await db.query(

@@ -17,8 +17,9 @@ import {
   hashResetToken,
 } from './server/auth/tokens.js'
 import { validateUploadedFile } from './server/upload.js'
+import { API_URL, TEST_DB } from './test_env.js'
 
-const BASE_URL = 'http://localhost:3001'
+const BASE_URL = API_URL
 
 async function request(urlPath, options = {}) {
   const url = new URL(`${BASE_URL}${urlPath}`)
@@ -58,13 +59,7 @@ async function request(urlPath, options = {}) {
 }
 
 async function getDb() {
-  return mysql.createConnection({
-    host: 'localhost',
-    port: 3306,
-    user: 'ael_dev',
-    password: 'ael_dev_2024',
-    database: 'cats',
-  })
+  return mysql.createConnection(TEST_DB)
 }
 
 async function runHardeningTests() {
@@ -558,9 +553,13 @@ async function runHardeningTests() {
 
   const allPassed = results.every((r) => r.status === 'APROVADO')
   console.log(`\nStatus Geral: ${allPassed ? '✅ 100% APROVADO' : '❌ FALHAS ENCONTRADAS'}\n`)
+  if (!allPassed || results.length === 0) process.exitCode = 1
 }
 
-runHardeningTests().catch(console.error)
+runHardeningTests().catch((err) => {
+  console.error('❌ Erro fatal na suíte de hardening:', err)
+  process.exit(1)
+})
 
 
 

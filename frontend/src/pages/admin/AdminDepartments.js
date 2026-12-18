@@ -2,10 +2,9 @@
  * A&L Talent Admin — Gestão de Departamentos da Empresa
  */
 
-import { adminCreateDepartment, adminDeleteDepartment, adminGetDepartments } from '../../api.js'
-import { bindAdminLayoutEvents, renderAdminLayout } from '../../components/AdminLayout.js'
+import { adminCreateDepartment, adminDeleteDepartment, adminGetDepartments, isSessionInterrupted } from '../../api.js'
+import { bindAdminLayoutEvents, renderAdminLayout, renderAdminLoadError } from '../../components/AdminLayout.js'
 import { showToast } from '../../components/Toast.js'
-import { navigate } from '../../router.js'
 
 export async function renderAdminDepartments(params, appEl) {
   // Renderiza Skeleton imediato
@@ -20,11 +19,15 @@ export async function renderAdminDepartments(params, appEl) {
     const res = await adminGetDepartments()
     departments = res.departments || []
   } catch (err) {
-    if (err.message.includes('401')) {
-      navigate('/admin/login')
-      return
-    }
+    if (!appEl.isConnected || isSessionInterrupted(err)) return
+    renderAdminLoadError(appEl, err, {
+      title: 'Departamentos da Empresa',
+      activeRoute: '/admin/departments',
+      onRetry: () => renderAdminDepartments(params, appEl),
+    })
+    return
   }
+  if (!appEl.isConnected) return
 
   const content = `
     <div style="display: grid; grid-template-columns: 1.4fr 1fr; gap: 1.5rem; align-items: start;">
@@ -139,18 +142,18 @@ function renderDeptRows(departments) {
   return departments
     .map(
       (d) => `
-    <tr data-id="${d.company_department_id}">
+    <tr data-id="${escAttr(d.company_department_id)}">
       <td>
         <div style="font-weight: 700; color: var(--ael-ink); font-size: 0.9375rem;">${escHtml(d.name)}</div>
       </td>
       <td>
         <span class="badge ${d.total_jobs > 0 ? 'badge-green' : 'badge-dark'}">
-          ${d.total_jobs} vaga${d.total_jobs !== 1 ? 's' : ''}
+          ${Number(d.total_jobs) || 0} vaga${Number(d.total_jobs) !== 1 ? 's' : ''}
         </span>
       </td>
       <td>
         <div class="table-actions" style="justify-content: flex-end;">
-          <button class="btn-icon danger delete-dept-btn" data-id="${d.company_department_id}" data-name="${escAttr(d.name)}" title="Excluir departamento">
+          <button class="btn-icon danger delete-dept-btn" data-id="${escAttr(d.company_department_id)}" data-name="${escAttr(d.name)}" title="Excluir departamento">
             <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/></svg>
           </button>
         </div>
@@ -169,9 +172,11 @@ function bindDeptEvents(appEl, initialDepts) {
   async function reload() {
     try {
       const res = await adminGetDepartments()
+      if (!appEl.isConnected) return
       document.getElementById('admin-dept-tbody').innerHTML = renderDeptRows(res.departments || [])
       bindDeleteEvents()
     } catch (err) {
+      if (isSessionInterrupted(err)) return
       showToast({ title: 'Erro', message: err.message, type: 'error' })
     }
   }
@@ -189,6 +194,7 @@ function bindDeptEvents(appEl, initialDepts) {
             showToast({ title: 'Departamento Excluído', message: `Área "${name}" removida.`, type: 'success' })
             reload()
           } catch (err) {
+            if (isSessionInterrupted(err)) return
             showToast({ title: 'Erro', message: err.message, type: 'error' })
             b.disabled = false
           }
@@ -215,6 +221,7 @@ function bindDeptEvents(appEl, initialDepts) {
       nameInput.value = ''
       reload()
     } catch (err) {
+      if (isSessionInterrupted(err)) return
       showToast({ title: 'Erro', message: err.message, type: 'error' })
     } finally {
       btn.disabled = false

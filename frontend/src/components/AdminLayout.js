@@ -2,19 +2,13 @@
  * A&L Talent Admin — Layout Shell Component
  */
 
-import { clearAdminAuth, getAdminToken, getAdminUser } from '../api.js'
+import { adminLogout, getAdminUser } from '../api.js'
 import { getCurrentPath, navigate } from '../router.js'
 
 export function renderAdminLayout(
   contentHtml,
   { title = 'Painel RH', activeRoute = '/admin', topActionsHtml = '' } = {}
 ) {
-  const token = getAdminToken()
-  if (!token) {
-    navigate('/admin/login')
-    return ''
-  }
-
   const user = getAdminUser() || { name: 'Recursos Humanos', username: 'admin' }
   const path = getCurrentPath()
   const isAdmin = (user.access_level || 0) >= 400
@@ -109,17 +103,19 @@ export function renderAdminLayout(
   `
 }
 
+// Busca sempre dentro de appEl: uma tela já descartada não pode vincular eventos
+// aos botões da tela que está em exibição.
 export function bindAdminLayoutEvents(appEl) {
   // Logout
-  document.getElementById('admin-logout-btn')?.addEventListener('click', () => {
-    clearAdminAuth()
+  appEl.querySelector('#admin-logout-btn')?.addEventListener('click', () => {
+    adminLogout()
     navigate('/admin/login')
   })
 
   // Mobile / Tablet toggle
-  const toggleBtn = document.getElementById('admin-menu-toggle')
-  const sidebar = document.getElementById('admin-sidebar')
-  const backdrop = document.getElementById('admin-sidebar-backdrop')
+  const toggleBtn = appEl.querySelector('#admin-menu-toggle')
+  const sidebar = appEl.querySelector('#admin-sidebar')
+  const backdrop = appEl.querySelector('#admin-sidebar-backdrop')
 
   function toggleSidebar() {
     sidebar?.classList.toggle('open')
@@ -131,6 +127,26 @@ export function bindAdminLayoutEvents(appEl) {
 
   toggleBtn?.addEventListener('click', toggleSidebar)
   backdrop?.addEventListener('click', closeSidebar)
+}
+
+/**
+ * Falha ao carregar os dados de uma tela do painel: mantém o menu e oferece
+ * nova tentativa, em vez de exibir a tela com dados zerados.
+ */
+export function renderAdminLoadError(appEl, err, { title, activeRoute, onRetry }) {
+  appEl.innerHTML = renderAdminLayout(
+    `
+    <div class="empty-state" role="alert">
+      <div class="empty-state-icon">⚠️</div>
+      <h3>Não foi possível carregar os dados</h3>
+      <p>${escHtml(err?.message || 'Ocorreu um erro inesperado.')}</p>
+      <button type="button" class="btn btn-primary" id="admin-load-retry-btn">Tentar novamente</button>
+    </div>
+  `,
+    { title, activeRoute }
+  )
+  bindAdminLayoutEvents(appEl)
+  appEl.querySelector('#admin-load-retry-btn')?.addEventListener('click', onRetry)
 }
 
 /* ─── Helpers ─────────────────────────────────────────────── */

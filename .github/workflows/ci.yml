@@ -26,10 +26,10 @@ jobs:
       - name: Checkout Código
         uses: actions/checkout@v4
 
-      - name: Setup Node.js 20.x
+      - name: Setup Node.js 22.x
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: 'npm'
           cache-dependency-path: ./frontend/package-lock.json
 
@@ -48,9 +48,11 @@ jobs:
   integration-and-e2e:
     name: Integration & E2E Tests (MariaDB)
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     defaults:
       run:
         working-directory: ./frontend
+    # Banco descartável, criado e destruído a cada execução. Nenhum dado real.
     services:
       mariadb:
         image: mariadb:10.11
@@ -63,37 +65,88 @@ jobs:
           - 3306:3306
         options: --health-cmd="healthcheck.sh --connect --innodb_initialized" --health-interval=10s --health-timeout=5s --health-retries=5
 
+    # Mesmas credenciais para a API e para as suítes (frontend/test_env.js)
+    env:
+      NODE_ENV: test
+      DB_HOST: 127.0.0.1
+      DB_PORT: 3306
+      DB_USER: opencats
+      DB_PASS: cats_password
+      DB_NAME: cats
+      PORT: 3001
+      API_URL: http://localhost:3001
+      BASE_URL: http://localhost:3001
+      APP_URL: http://localhost:3001
+      CORS_ORIGIN: http://localhost:3001
+      SMTP_HOST: 127.0.0.1
+      SMTP_PORT: 1
+      SMTP_FROM: ci@example.invalid
+
     steps:
       - name: Checkout Código
         uses: actions/checkout@v4
 
-      - name: Setup Node.js 20.x
+      - name: Setup Node.js 22.x
         uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
           cache: 'npm'
           cache-dependency-path: ./frontend/package-lock.json
 
       - name: Instalar Dependências
         run: npm ci
 
-      - name: Inicializar Schema OpenCATS no MariaDB
+      - name: Inicializar Schema OpenCATS e aplicar migrações 001 a 007
         run: |
-          mysql -h 127.0.0.1 -u opencats -pcats_password cats < ../opencats/db/cats_schema.sql
-          mysql -h 127.0.0.1 -u opencats -pcats_password cats < ../scripts/001_seed_talent_pool_extra_fields.sql
-          mysql -h 127.0.0.1 -u opencats -pcats_password cats < ../scripts/002_create_candidate_auth.sql
-          mysql -h 127.0.0.1 -u opencats -pcats_password cats < ../scripts/setup_opencats.sql
+          set -euo pipefail
+          for f in \
+            ../opencats/db/cats_schema.sql \
+            ../scripts/001_seed_talent_pool_extra_fields.sql \
+            ../scripts/002_create_candidate_auth.sql \
+            ../scripts/setup_opencats.sql \
+            ../scripts/003_promote_super_admin.sql \
+            ../scripts/004_admin_governance.sql \
+            ../scripts/005_unique_candidate_email.sql \
+            ../scripts/006_admin_session_revocation.sql \
+            ../scripts/007_extra_fields_multivalor.sql \
+            test/fixtures/ci_seed.sql; do
+            echo "::group::$f"
+            mysql --default-character-set=utf8mb4 -h "$DB_HOST" -P "$DB_PORT" -u "$DB_USER" -p"$DB_PASS" "$DB_NAME" < "$f"
+            echo "::endgroup::"
+          done
+          # As migrações precisam ter deixado o banco no estado esperado pela API
+          mysql -h "$DB_HOST" -P "$DB_PORT" -u "$DB_USER" -p"$DB_PASS" "$DB_NAME" -N -e "
+            SELECT COUNT(*) FROM information_schema.COLUMNS
+              WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'user' AND COLUMN_NAME IN ('is_active', 'credentials_changed_at');
+            SELECT COUNT(*) FROM information_schema.STATISTICS
+              WHERE TABLE_SCHEMA = DATABASE() AND INDEX_NAME = 'idx_candidate_email1_unique';
+            SELECT COUNT(*) FROM information_schema.TABLES
+              WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'ael_admin_session_revocation';
+            SELECT access_level FROM user WHERE user_name = 'admin';" | tr '\n' ' ' | tee /tmp/schema_check
+          test "$(cat /tmp/schema_check)" = "2 1 1 900 "
+
+      - name: Build de produção do frontend (servido pela API nos testes E2E)
+        run: npm run build
+
+      - name: Iniciar API
+        run: |
+          mkdir -p "$RUNNER_TEMP/uploads"
+          UPLOAD_PATH="$RUNNER_TEMP/uploads" nohup node server/index.js > "$RUNNER_TEMP/api.log" 2>&1 &
+          for i in $(seq 1 30); do
+            if curl -fsS "$API_URL/api/health" > /dev/null; then echo "API pronta"; exit 0; fi
+            sleep 1
+          done
+          echo "A API não respondeu ao healthcheck"; cat "$RUNNER_TEMP/api.log"; exit 1
 
       - name: Executar Testes de Integração & Homologação
-        env:
-          NODE_ENV: test
-          DB_HOST: 127.0.0.1
-          DB_PORT: 3306
-          DB_USER: opencats
-          DB_PASS: cats_password
-          DB_NAME: cats
-        run: |
-          node server/index.js &
-          sleep 3
-          npm run test:all
+        run: npm run test:all
 
+      - name: Instalar Chromium do Playwright
+        run: npx playwright install --with-deps chromium
+
+      - name: Executar Testes E2E (navegador)
+        run: npm run test:e2e
+
+      - name: Log da API (em caso de falha)
+        if: failure()
+        run: tail -n 300 "$RUNNER_TEMP/api.log" || true

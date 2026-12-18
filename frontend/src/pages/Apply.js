@@ -5,14 +5,23 @@
 import { getJob, submitApplication } from '../api.js'
 import { showToast } from '../components/Toast.js'
 import { navigate } from '../router.js'
+import { parseJobId } from '../utils/jobs.js'
 
-export async function renderApply({ id }, appEl) {
+export async function renderApply({ id: rawId }, appEl) {
+  // ID da URL só segue adiante se for numérico
+  const id = parseJobId(rawId)
+  if (!id) {
+    appEl.innerHTML = notFoundState()
+    return
+  }
+
   // Carrega dados da vaga para contexto
   let job = null
   try {
     const data = await getJob(id)
     job = data.job || data
   } catch (_) {}
+  if (!appEl.isConnected) return
 
   const title = job?.title || 'Vaga'
 
@@ -35,7 +44,7 @@ export async function renderApply({ id }, appEl) {
         <nav style="display:flex;align-items:center;gap:0.5rem;font-size:0.8125rem;color:rgba(255,255,255,0.45);margin-bottom:1.5rem;">
           <a href="#/" style="color:rgba(255,255,255,0.45);transition:color 150ms;" onmouseenter="this.style.color='#00E676'" onmouseleave="this.style.color='rgba(255,255,255,0.45)'">Início</a>
           <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
-          <a href="#/jobs/${id}" style="color:rgba(255,255,255,0.45);transition:color 150ms;" onmouseenter="this.style.color='#00E676'" onmouseleave="this.style.color='rgba(255,255,255,0.45)'">${escHtml(title)}</a>
+          <a href="#/jobs/${escHtml(id)}" style="color:rgba(255,255,255,0.45);transition:color 150ms;" onmouseenter="this.style.color='#00E676'" onmouseleave="this.style.color='rgba(255,255,255,0.45)'">${escHtml(title)}</a>
           <svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>
           <span>Candidatura</span>
         </nav>
@@ -400,6 +409,21 @@ export async function renderApply({ id }, appEl) {
   })
 }
 
+/* ─── Vaga não encontrada ──────────────────────────────────── */
+function notFoundState() {
+  return `
+    <div class="section">
+      <div class="container">
+        <div class="empty-state">
+          <h3>Vaga não encontrada</h3>
+          <p>Esta vaga pode ter sido encerrada ou removida.</p>
+          <a href="#/" class="btn btn-primary">Ver outras vagas</a>
+        </div>
+      </div>
+    </div>
+  `
+}
+
 /* ─── Estado de sucesso ──────────────────────────────────────── */
 function successState(title, id) {
   return `
@@ -427,7 +451,7 @@ function successState(title, id) {
         </p>
         <div style="display:flex;gap:1rem;justify-content:center;flex-wrap:wrap;">
           <a href="#/" class="btn btn-primary btn-lg">Ver outras vagas</a>
-          <a href="#/jobs/${id}" class="btn btn-outline btn-lg">Ver detalhes da vaga</a>
+          <a href="#/jobs/${escHtml(id)}" class="btn btn-outline btn-lg">Ver detalhes da vaga</a>
         </div>
       </div>
     </div>

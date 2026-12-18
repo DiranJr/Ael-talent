@@ -52,7 +52,8 @@ test.describe('ETAPA 05/07 — Cadastro real via interface (Banco de Talentos)',
 
     // Etapa 2 — Área de interesse e cargo desejado
     await page.waitForTimeout(300)
-    await page.selectOption('#tp-interest-area', { index: 1 })
+    await page.locator('#tp-interest-area input[type="checkbox"]').nth(0).check()
+    await page.locator('#tp-interest-area input[type="checkbox"]').nth(1).check()
     await page.fill('#tp-desired-role', 'Engenheiro de Testes')
     await page.click('#next-step-btn')
 

@@ -17,7 +17,16 @@ import {
   registerTalentPool,
   setCandidateAuth,
 } from '../api.js'
+import {
+  bindCategoryPicker,
+  getCategoryPickerValues,
+  renderCnhPicker,
+  renderInterestAreaPicker,
+  setCategoryPickerError,
+} from '../components/CategoryPicker.js'
 import { showToast } from '../components/Toast.js'
+import { CNH_NONE, parseCnh, parseList, serializeList } from '../utils/categories.js'
+import { parseJobId } from '../utils/jobs.js'
 
 const SUGGESTED_SKILLS = [
   'Excel Avançado',
@@ -45,9 +54,18 @@ const SUGGESTED_SKILLS = [
 ]
 
 export async function renderTalentPoolRegister(params, appEl) {
-  const jobId = params?.id || new URLSearchParams(window.location.hash.split('?')[1] || '').get('job_id') || null
+  // ID da vaga vindo da URL: só numérico. Em /jobs/:id/apply um ID inválido
+  // mostra "vaga não encontrada"; um ?job_id= inválido é apenas ignorado.
+  if (params?.id !== undefined && !parseJobId(params.id)) {
+    appEl.innerHTML = jobNotFoundState()
+    return
+  }
+  const jobId =
+    parseJobId(params?.id) ||
+    parseJobId(new URLSearchParams(window.location.hash.split('?')[1] || '').get('job_id')) ||
+    null
   let targetJob = null
-  let departments = []
+  let interestAreas = []
   let loggedInCandidate = null
   const candidateToken = getCandidateToken()
 
@@ -57,7 +75,7 @@ export async function renderTalentPoolRegister(params, appEl) {
       jobId ? getJob(jobId).catch(() => null) : Promise.resolve(null),
       candidateToken ? candidateGetMe().catch(() => null) : Promise.resolve(null),
     ])
-    departments = (filtersRes.departments || []).filter((d) => d.value)
+    interestAreas = filtersRes.interest_areas || []
     if (jobRes?.job) {
       targetJob = jobRes.job
     }
@@ -67,6 +85,7 @@ export async function renderTalentPoolRegister(params, appEl) {
   } catch (err) {
     console.error('Erro ao inicializar formulário:', err)
   }
+  if (!appEl.isConnected) return
 
   // Estado do formulário pré-preenchido com os dados do candidato logado
   const formData = {
@@ -78,11 +97,12 @@ export async function renderTalentPoolRegister(params, appEl) {
     city: loggedInCandidate?.city || '',
     state: loggedInCandidate?.state || 'PA',
     linkedin: loggedInCandidate?.linkedin || '',
-    interest_area: targetJob?.department_name || loggedInCandidate?.interest_area || '',
+    // Áreas já salvas do candidato + departamento da vaga desejada
+    interest_area: serializeList([...parseList(loggedInCandidate?.interest_area), targetJob?.department]),
     desired_role: targetJob?.title || loggedInCandidate?.desired_role || '',
     desired_pay: loggedInCandidate?.desired_pay || '',
     travel_availability: loggedInCandidate?.travel_availability || 'Total (Qualquer região)',
-    driver_license: loggedInCandidate?.driver_license || 'Não possui',
+    driver_license: serializeList(parseCnh(loggedInCandidate?.driver_license)) || CNH_NONE,
     can_relocate: loggedInCandidate?.can_relocate ? '1' : '0',
     educations: loggedInCandidate?.educations?.length
       ? loggedInCandidate.educations
@@ -256,7 +276,7 @@ export async function renderTalentPoolRegister(params, appEl) {
                   ${escHtml(targetJob.title)}
                 </div>
                 <div style="font-size: 0.8125rem; color: rgba(255,255,255,0.85); margin-top: 0.25rem;">
-                  ${escHtml(targetJob.department_name || 'Geral')} · ${escHtml([targetJob.city, targetJob.state].filter(Boolean).join(' - ') || 'Parauapebas - PA')}
+                  ${escHtml(targetJob.department || 'Geral')} · ${escHtml([targetJob.city, targetJob.state].filter(Boolean).join(' - ') || 'Parauapebas - PA')}
                 </div>
               </div>
               <div style="font-size: 0.75rem; background: rgba(255,255,255,0.15); padding: 0.35rem 0.75rem; border-radius: 999px; font-weight: 600;">
@@ -307,7 +327,7 @@ export async function renderTalentPoolRegister(params, appEl) {
           <!-- CARD FORMULÁRIO -->
           <div class="data-card" style="padding: 2rem;">
             <form id="talent-pool-form">
-              ${renderStepContent(currentStep, formData, departments)}
+              ${renderStepContent(currentStep, formData)}
 
               <!-- BOTÕES DE NAVEGAÇÃO -->
               <div style="
@@ -372,7 +392,7 @@ export async function renderTalentPoolRegister(params, appEl) {
     }
   }
 
-  function renderStepContent(step, data, depts) {
+  function renderStepContent(step, data) {
     switch (step) {
       case 1:
         return `
@@ -403,7 +423,7 @@ export async function renderTalentPoolRegister(params, appEl) {
             <div style="width: 60px; height: 60px; border-radius: 50%; overflow: hidden; border: 2px solid var(--ael-green-base); background: #ffffff; display: flex; align-items: center; justify-content: center; flex-shrink: 0;" id="tp-photo-preview-wrap">
               ${
                 data.photo_preview_url || data.photo_url
-                  ? `<img src="${data.photo_preview_url || data.photo_url}" alt="Foto" style="width: 100%; height: 100%; object-fit: cover;" id="tp-photo-img" />`
+                  ? `<img src="${escAttr(data.photo_preview_url || data.photo_url)}" alt="Foto" style="width: 100%; height: 100%; object-fit: cover;" id="tp-photo-img" />`
                   : `<span style="font-size: 1.5rem; color: var(--ael-muted);" id="tp-photo-placeholder">👤</span>`
               }
             </div>
@@ -515,33 +535,16 @@ export async function renderTalentPoolRegister(params, appEl) {
             2. Interesse Profissional & Disponibilidade
           </h3>
 
-          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 1rem;">
-            <div class="form-group">
-              <label class="form-label" for="tp-interest-area">Área de Interesse Principal *</label>
-              <select id="tp-interest-area" name="interest_area" class="form-control" required>
-                <option value="">Selecione sua área</option>
-                ${depts
-                  .map(
-                    (d) => `
-                  <option value="${d.value}" ${data.interest_area === d.value ? 'selected' : ''}>${escHtml(d.label)}</option>
-                `
-                  )
-                  .join('')}
-                <option value="Operacional" ${data.interest_area === 'Operacional' ? 'selected' : ''}>Operacional / Obras</option>
-                <option value="Engenharia" ${data.interest_area === 'Engenharia' ? 'selected' : ''}>Engenharia & Projetos</option>
-                <option value="Administrativo" ${data.interest_area === 'Administrativo' ? 'selected' : ''}>Administrativo & Financeiro</option>
-                <option value="Segurança do Trabalho" ${data.interest_area === 'Segurança do Trabalho' ? 'selected' : ''}>Segurança do Trabalho (SST)</option>
-                <option value="Outra" ${data.interest_area === 'Outra' ? 'selected' : ''}>Outra Área</option>
-              </select>
-            </div>
+          ${renderInterestAreaPicker({ id: 'tp-interest-area', options: interestAreas, selected: parseList(data.interest_area) })}
 
+          ${renderCnhPicker({ id: 'tp-cnh', selected: parseList(data.driver_license) })}
+
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 1rem;">
             <div class="form-group">
               <label class="form-label" for="tp-desired-role">Cargo ou Função Desejada *</label>
               <input id="tp-desired-role" name="desired_role" type="text" class="form-control" placeholder="Ex: Engenheiro de Produção, Auxiliar de Obras..." value="${escAttr(data.desired_role)}" required />
             </div>
-          </div>
 
-          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 1rem;">
             <div class="form-group">
               <label class="form-label" for="tp-travel">Disponibilidade para Viagens</label>
               <select id="tp-travel" name="travel_availability" class="form-control">
@@ -549,19 +552,6 @@ export async function renderTalentPoolRegister(params, appEl) {
                 <option value="Parcial (Viagens curtas)" ${data.travel_availability.includes('Parcial') ? 'selected' : ''}>Parcial (Viagens eventuais e curtas)</option>
                 <option value="Apenas na região atual" ${data.travel_availability.includes('região atual') ? 'selected' : ''}>Apenas na minha região atual</option>
                 <option value="Não disponível" ${data.travel_availability.includes('Não') ? 'selected' : ''}>Não disponível para viagens</option>
-              </select>
-            </div>
-
-            <div class="form-group">
-              <label class="form-label" for="tp-cnh">Possui CNH (Habilitação)?</label>
-              <select id="tp-cnh" name="driver_license" class="form-control">
-                <option value="Não possui" ${data.driver_license === 'Não possui' ? 'selected' : ''}>Não possuo CNH</option>
-                <option value="Categoria A (Moto)" ${data.driver_license.includes('Categoria A') ? 'selected' : ''}>Categoria A (Moto)</option>
-                <option value="Categoria B (Carro)" ${data.driver_license.includes('Categoria B') ? 'selected' : ''}>Categoria B (Carro)</option>
-                <option value="Categoria AB (Carro e Moto)" ${data.driver_license.includes('Categoria AB') ? 'selected' : ''}>Categoria AB (Carro e Moto)</option>
-                <option value="Categoria C (Caminhão)" ${data.driver_license.includes('Categoria C') ? 'selected' : ''}>Categoria C (Caminhão)</option>
-                <option value="Categoria D (Ônibus/Vans)" ${data.driver_license.includes('Categoria D') ? 'selected' : ''}>Categoria D (Ônibus/Transporte)</option>
-                <option value="Categoria E (Carretas/Pesados)" ${data.driver_license.includes('Categoria E') ? 'selected' : ''}>Categoria E (Veículos Pesados/Carretas)</option>
               </select>
             </div>
           </div>
@@ -827,10 +817,10 @@ export async function renderTalentPoolRegister(params, appEl) {
                   ${escHtml(data.email)} · ${escHtml(data.phone)} · ${escHtml(data.city)} - ${escHtml(data.state)}
                 </div>
               </div>
-              <span class="badge badge-green">${escHtml(data.interest_area || 'Geral')}</span>
             </div>
 
             <div style="font-size: 0.8125rem; border-top: 1px solid rgba(0,91,58,0.1); padding-top: 0.75rem; margin-bottom: 0.75rem;">
+              <strong>Áreas de Interesse:</strong> ${escHtml(data.interest_area || 'Geral')}<br>
               <strong>Cargo Desejado:</strong> ${escHtml(data.desired_role || 'Não informado')}<br>
               <strong>Disponibilidade:</strong> Viagens: ${escHtml(data.travel_availability)} · Mudança: ${data.can_relocate === '1' ? 'Sim' : 'Não'} · CNH: ${escHtml(data.driver_license)}
             </div>
@@ -912,10 +902,10 @@ export async function renderTalentPoolRegister(params, appEl) {
         break
 
       case 2:
-        formData.interest_area = document.getElementById('tp-interest-area')?.value || ''
+        formData.interest_area = serializeList(getCategoryPickerValues('tp-interest-area'))
         formData.desired_role = document.getElementById('tp-desired-role')?.value || ''
         formData.travel_availability = document.getElementById('tp-travel')?.value || ''
-        formData.driver_license = document.getElementById('tp-cnh')?.value || ''
+        formData.driver_license = serializeList(getCategoryPickerValues('tp-cnh'))
         formData.desired_pay = document.getElementById('tp-desired-pay')?.value || ''
         formData.can_relocate = document.getElementById('tp-relocate')?.checked ? '1' : '0'
         break
@@ -1065,7 +1055,9 @@ export async function renderTalentPoolRegister(params, appEl) {
 
       case 2:
         if (!formData.interest_area) {
-          showToast({ title: 'Atenção', message: 'Selecione sua área de interesse principal.', type: 'error' })
+          const message = 'Selecione pelo menos uma área de interesse.'
+          setCategoryPickerError('tp-interest-area', message)
+          showToast({ title: 'Atenção', message, type: 'error' })
           return false
         }
         if (!formData.desired_role.trim()) {
@@ -1118,6 +1110,10 @@ export async function renderTalentPoolRegister(params, appEl) {
   }
 
   function bindEvents() {
+    // Seletores de áreas de interesse e CNH (Step 2)
+    bindCategoryPicker('tp-interest-area')
+    bindCategoryPicker('tp-cnh')
+
     // Validação de E-mail Existente em Tempo Real (Step 1)
     const emailInput = document.getElementById('tp-email')
     const emailFeedback = document.getElementById('tp-email-feedback')
@@ -1299,9 +1295,7 @@ export async function renderTalentPoolRegister(params, appEl) {
 
       const submitBtn = document.getElementById('submit-talent-btn')
       const origBtnContent = submitBtn?.innerHTML || ''
-      const defaultText = targetJob
-        ? 'Confirmar Candidatura & Salvar Perfil'
-        : 'Concluir Cadastro no Banco de Talentos'
+      const defaultText = targetJob ? 'Confirmar Candidatura & Salvar Perfil' : 'Concluir Cadastro no Banco de Talentos'
 
       if (submitBtn) {
         submitBtn.disabled = true
@@ -1329,6 +1323,7 @@ export async function renderTalentPoolRegister(params, appEl) {
         payload.append('phone', formData.phone)
         payload.append('city', formData.city)
         payload.append('state', formData.state)
+        payload.append('linkedin', formData.linkedin)
         payload.append('address', formData.address || '')
         payload.append('interest_area', formData.interest_area)
         payload.append('desired_role', formData.desired_role)
@@ -1479,6 +1474,20 @@ function buildPeriodFromInputs(startMonth, endMonth, isCurrent) {
     return startFmt ? `${startFmt} até o momento` : 'Até o momento'
   }
   return `${startFmt} a ${endFmt}`
+}
+
+function jobNotFoundState() {
+  return `
+    <div class="section">
+      <div class="container">
+        <div class="empty-state">
+          <h3>Vaga não encontrada</h3>
+          <p>Esta vaga pode ter sido encerrada ou removida.</p>
+          <a href="#/" class="btn btn-primary">Ver outras vagas</a>
+        </div>
+      </div>
+    </div>
+  `
 }
 
 function escHtml(s) {
