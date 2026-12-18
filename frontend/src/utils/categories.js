@@ -13,6 +13,14 @@ export const LIST_SEPARATOR = '; '
 export const MAX_LIST_ITEMS = 100
 export const MAX_ITEM_LENGTH = 128
 
+/** Capacidade de `extra_field.value` (TEXT do OpenCATS), em bytes */
+export const EXTRA_FIELD_VALUE_MAX_BYTES = 65535
+
+/** true quando o texto cabe inteiro em `extra_field.value` (sem truncamento) */
+export function fitsExtraFieldValue(text) {
+  return new TextEncoder().encode(String(text ?? '')).length <= EXTRA_FIELD_VALUE_MAX_BYTES
+}
+
 /** Usada quando a configuração 'Area de Interesse' não existe no OpenCATS */
 export const DEFAULT_INTEREST_AREAS = [
   'Administrativo',

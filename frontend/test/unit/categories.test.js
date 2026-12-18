@@ -8,6 +8,10 @@ import {
   buildInterestAreas,
   DEFAULT_INTEREST_AREAS,
   decodeFieldOptions,
+  EXTRA_FIELD_VALUE_MAX_BYTES,
+  fitsExtraFieldValue,
+  MAX_ITEM_LENGTH,
+  MAX_LIST_ITEMS,
   mergeOptions,
   parseCnh,
   parseList,
@@ -69,6 +73,24 @@ describe('categories — listas de múltipla escolha', () => {
       'Engenharia',
       'Área Extinta',
     ])
+  })
+})
+
+describe('categories — capacidade de extra_field.value (TEXT)', () => {
+  it('a maior lista aceita pela API cabe na coluna mesmo com caracteres de 3 bytes', () => {
+    const items = Array.from({ length: MAX_LIST_ITEMS }, (_, i) => `Área ${i} `.padEnd(MAX_ITEM_LENGTH, '€'))
+    const saved = serializeList(items)
+    expect(parseList(saved)).toHaveLength(MAX_LIST_ITEMS)
+    expect(fitsExtraFieldValue(saved)).toBe(true)
+  })
+
+  it('deve medir em bytes UTF-8, não em caracteres', () => {
+    expect(EXTRA_FIELD_VALUE_MAX_BYTES).toBe(65535)
+    expect(fitsExtraFieldValue('a'.repeat(65535))).toBe(true)
+    expect(fitsExtraFieldValue('a'.repeat(65536))).toBe(false)
+    expect(fitsExtraFieldValue('€'.repeat(21845))).toBe(true)
+    expect(fitsExtraFieldValue('€'.repeat(21846))).toBe(false)
+    expect(fitsExtraFieldValue(null)).toBe(true)
   })
 })
 
