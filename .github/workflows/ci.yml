@@ -139,10 +139,13 @@ jobs:
           echo "A API não respondeu ao healthcheck"; cat "$RUNNER_TEMP/api.log"; exit 1
 
       - name: Executar Testes de Integração & Homologação
+        # Mesmo diretório de upload da API: as suítes conferem arquivos gravados/removidos em disco
+        env:
+          UPLOAD_PATH: ${{ runner.temp }}/uploads
         run: npm run test:all
 
-      - name: Instalar Chromium do Playwright
-        run: npx playwright install --with-deps chromium
+      - name: Instalar Chromium e WebKit (Safari/iPhone) do Playwright
+        run: npx playwright install --with-deps chromium webkit
 
       - name: Executar Testes E2E (navegador)
         run: npm run test:e2e

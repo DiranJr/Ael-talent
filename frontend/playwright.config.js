@@ -21,5 +21,11 @@ export default defineConfig({
       // PW_CHANNEL=chrome usa o Chrome instalado em vez do Chromium do Playwright
       use: { ...devices['Desktop Chrome'], channel: process.env.PW_CHANNEL || undefined },
     },
+    {
+      // Motor do Safari com perfil de iPhone (viewport, toque, user agent): fluxo de upload do cadastro
+      name: 'webkit-iphone',
+      testMatch: /registration-uploads\.spec\.js/,
+      use: { ...devices['iPhone 13'] },
+    },
   ],
 })
