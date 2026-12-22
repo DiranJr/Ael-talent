@@ -30,6 +30,12 @@ Não fica no backup (guarde à parte): config do Nginx em `/etc/nginx/sites-avai
 
 ## 2. Fazer backup
 
+> **Instalação por releases (`/opt/ael/releases`, sem `.git`):** os exemplos abaixo usam `/opt/ael/Ael-talent`.
+> Numa instalação por releases, rode o script de qualquer release, mas informe os arquivos **em uso**:
+> `sudo APP_DIR=<release atual> ENV_FILE=<release atual>/.env.production COMPOSE_FILE=<compose em uso> OPENCATS_CONFIG=<origem do web>/config.php FRONTEND_DIST_DIR=<root do Nginx> bash <release>/scripts/backup-production.sh`.
+> Sem `APP_DIR`, o script salva o `.env` e o compose da pasta onde ele está. Como descobrir cada valor: etapa 1 de `docs/ATUALIZACAO-VPS.md`.
+> O manifest registra `git_sha=desconhecido` (sem `.git`); o SHA da release fica no arquivo `REVISION` dela.
+
 ```bash
 cd /opt/ael/Ael-talent
 sudo bash scripts/backup-production.sh                              # backup normal
@@ -81,7 +87,7 @@ mv frontend/dist "frontend/dist.falho.$(date +%s)" && tar -xzf "$B/frontend_dist
 curl -fsS http://127.0.0.1:3001/api/health
 ```
 
-Se a tag `pre-*` não existir mas o backup tiver `api_image.tar.gz`: `gunzip -c "$B/api_image.tar.gz" | docker load` e `docker tag <api_image_id do manifest> ael-talent-api:1.0.0`. Sem nenhum dos dois: `git checkout "$PREV_SHA"` e `docker compose -f docker-compose.prod.yml up -d --build api`.
+Se a tag `pre-*` não existir mas o backup tiver `api_image.tar.gz`: `gunzip -c "$B/api_image.tar.gz" | docker load` e `docker tag <api_image_id do manifest> ael-talent-api:1.0.0`. Sem nenhum dos dois: recrie a imagem a partir da release anterior em `/opt/ael/releases` (sem `git`), como na etapa 9 de `docs/ATUALIZACAO-VPS.md`.
 
 As migrações `003`–`007` são aditivas: o código anterior funciona com elas aplicadas. **Não restaure o banco para desfazer um deploy.**
 

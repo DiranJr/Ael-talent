@@ -90,6 +90,11 @@ async function runBackupRestoreTest() {
     }
     console.log('✅ Snapshots temporários removidos com sucesso.')
 
+    if (comparison.some((row) => row.integridade !== '100% ÍNTEGRO')) {
+      console.error('\n❌ Divergência de registros entre as tabelas originais e as restauradas.')
+      process.exitCode = 1
+      return
+    }
     console.log('\n🎉 TESTE DE BACKUP E RESTORE CONCLUÍDO COM 100% DE SUCESSO!')
   } catch (err) {
     console.error('❌ Erro no teste de backup/restore:', err)

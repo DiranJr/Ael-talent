@@ -532,6 +532,18 @@ export async function adminToggleJobStatusHandler(req, res) {
 
     const job = await lockJobForUser(conn, id, req.adminUser)
 
+    // Vaga ocultada pelo administrador no OpenCATS (is_admin_hidden) não aparece no portal em nenhum
+    // status: publicar por aqui gravaria Active-Share e diria "publicada" sem a vaga aparecer
+    if (newStatus === 'Active-Share') {
+      const [[hidden]] = await conn.execute('SELECT is_admin_hidden FROM joborder WHERE joborder_id = ?', [id])
+      if (Number(hidden?.is_admin_hidden) === 1) {
+        throw new JobRequestError(
+          'Esta vaga está oculta pelo administrador no OpenCATS. Reexiba-a no OpenCATS para publicá-la no portal.',
+          409
+        )
+      }
+    }
+
     await conn.execute(
       `
       UPDATE joborder SET

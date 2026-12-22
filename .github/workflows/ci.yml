@@ -9,11 +9,16 @@ on:
       - 'feature/**'
       - 'feat/**'
       - 'fix/**'
+      - 'hotfix/**'
 
   pull_request:
     branches:
       - main
       - develop
+
+# O CI só lê o código: não publica, não faz deploy e não usa segredos
+permissions:
+  contents: read
 
 jobs:
   lint-and-unit:
@@ -122,8 +127,10 @@ jobs:
               WHERE TABLE_SCHEMA = DATABASE() AND INDEX_NAME = 'idx_candidate_email1_unique';
             SELECT COUNT(*) FROM information_schema.TABLES
               WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'ael_admin_session_revocation';
+            SELECT COUNT(*) FROM extra_field_settings
+              WHERE data_item_type = 100 AND field_name IN ('Area de Interesse', 'CNH') AND extra_field_type = 1;
             SELECT access_level FROM user WHERE user_name = 'admin';" | tr '\n' ' ' | tee /tmp/schema_check
-          test "$(cat /tmp/schema_check)" = "2 1 1 900 "
+          test "$(cat /tmp/schema_check)" = "2 1 1 2 900 "
 
       - name: Build de produção do frontend (servido pela API nos testes E2E)
         run: npm run build
@@ -139,10 +146,13 @@ jobs:
           echo "A API não respondeu ao healthcheck"; cat "$RUNNER_TEMP/api.log"; exit 1
 
       - name: Executar Testes de Integração & Homologação
+        # Mesmo diretório de upload da API: as suítes conferem arquivos gravados/removidos em disco
+        env:
+          UPLOAD_PATH: ${{ runner.temp }}/uploads
         run: npm run test:all
 
-      - name: Instalar Chromium do Playwright
-        run: npx playwright install --with-deps chromium
+      - name: Instalar Chromium e WebKit (Safari/iPhone) do Playwright
+        run: npx playwright install --with-deps chromium webkit
 
       - name: Executar Testes E2E (navegador)
         run: npm run test:e2e
@@ -150,3 +160,85 @@ jobs:
       - name: Log da API (em caso de falha)
         if: failure()
         run: tail -n 300 "$RUNNER_TEMP/api.log" || true
+
+  docker-images:
+    name: Docker (build das imagens de produção + healthcheck)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # Só monta e testa as imagens localmente no runner: nada é publicado em registro nem implantado
+    services:
+      mariadb:
+        image: mariadb:10.11
+        env:
+          MARIADB_ROOT_PASSWORD: cats_root_password
+          MARIADB_DATABASE: cats
+          MARIADB_USER: opencats
+          MARIADB_PASSWORD: cats_password
+        ports:
+          - 3306:3306
+        options: --health-cmd="healthcheck.sh --connect --innodb_initialized" --health-interval=10s --health-timeout=5s --health-retries=5
+    steps:
+      - name: Checkout Código
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22.x
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: 'npm'
+          cache-dependency-path: ./frontend/package-lock.json
+
+      - name: Build do frontend (copiado para a imagem da API)
+        working-directory: ./frontend
+        run: npm ci && npm run build
+
+      - name: Build da imagem da API
+        run: docker build -f docker/Dockerfile.api -t ael-talent-api:ci .
+
+      - name: Build da imagem do OpenCATS
+        run: docker build -f docker/Dockerfile.php -t ael-talent-web:ci .
+
+      - name: Validar docker-compose.prod.yml (valores fictícios)
+        run: |
+          cat > "$RUNNER_TEMP/ci.env" <<'ENV'
+          DB_NAME=cats
+          DB_USER=ci_user
+          DB_PASS=ci_password_ficticia
+          DB_ROOT_PASS=ci_root_ficticia
+          SESSION_SECRET=ci_session_secret_ficticio_0123456789abcdef
+          ADMIN_SESSION_SECRET=ci_admin_secret_ficticio_0123456789abcdef
+          APP_URL=https://ci.example.invalid
+          SMTP_HOST=
+          SMTP_PORT=
+          SMTP_USER=
+          SMTP_PASS=
+          SMTP_FROM=
+          ENV
+          docker compose -p ael --env-file "$RUNNER_TEMP/ci.env" -f docker-compose.prod.yml config -q
+
+      - name: Subir a API em modo produção e aguardar o healthcheck
+        run: |
+          docker run -d --name ael_api_ci --network host \
+            -e NODE_ENV=production -e PORT=3001 \
+            -e DB_HOST=127.0.0.1 -e DB_PORT=3306 -e DB_NAME=cats -e DB_USER=opencats -e DB_PASS=cats_password \
+            -e SESSION_SECRET="$(openssl rand -hex 32)" -e ADMIN_SESSION_SECRET="$(openssl rand -hex 32)" \
+            -e APP_URL=https://ci.example.invalid -e CORS_ORIGIN=https://ci.example.invalid \
+            -e UPLOAD_PATH=/app/opencats/upload \
+            ael-talent-api:ci
+          for i in $(seq 1 40); do
+            status="$(docker inspect -f '{{.State.Health.Status}}' ael_api_ci 2>/dev/null || echo ausente)"
+            echo "healthcheck: $status"
+            [ "$status" = "healthy" ] && break
+            [ "$(docker inspect -f '{{.State.Running}}' ael_api_ci)" = "true" ] || { docker logs ael_api_ci; exit 1; }
+            sleep 3
+          done
+          test "$status" = "healthy" || { docker logs ael_api_ci; exit 1; }
+          curl -fsS http://127.0.0.1:3001/api/health | tee /dev/stderr | grep -q '"status":"ok"'
+          # O processo roda sem privilégios de root
+          test "$(docker exec ael_api_ci id -u)" != "0"
+          # O diretório de upload aceita gravação pelo usuário da API
+          docker exec ael_api_ci sh -c 'test -w /app/opencats/upload'
+
+      - name: Log do container (em caso de falha)
+        if: failure()
+        run: docker logs ael_api_ci || true

@@ -13,10 +13,23 @@ import {
   verifyPhotoToken,
 } from '../auth/tokens.js'
 import { getDb } from '../db.js'
-import { formatWhatsAppUrl, getCandidateExtraFields, photoUrl, STATUS_MAP, sendError, sendSuccess } from '../helpers.js'
+import {
+  formatWhatsAppUrl,
+  getCandidateExtraFields,
+  isCandidateOwnAttachment,
+  photoUrl,
+  STATUS_MAP,
+  sendError,
+  sendSuccess,
+} from '../helpers.js'
 import { logger } from '../logger.js'
 import { UPLOAD_DIR } from '../upload.js'
 import { AdminSessionError, getAdminSessionError } from './admin.js'
+
+// Volume de anexos do OpenCATS (attachments/), montado somente leitura na API; opcional
+const ATTACHMENTS_DIR = process.env.ATTACHMENTS_PATH ? path.resolve(process.env.ATTACHMENTS_PATH) : null
+// Tipos exibidos no navegador; os demais são sempre baixados (Content-Disposition: attachment)
+const INLINE_TYPES = new Set(['application/pdf', 'image/jpeg', 'image/png', 'image/webp', 'image/gif'])
 
 /**
  * GET /api/admin/candidates
@@ -85,11 +98,14 @@ export async function adminGetCandidatesHandler(req, res) {
       JOIN joborder jo ON cj.joborder_id = jo.joborder_id
       LEFT JOIN user u_rec ON jo.recruiter = u_rec.user_id
       LEFT JOIN company_department cd ON jo.company_department_id = cd.company_department_id
-      LEFT JOIN attachment att ON att.data_item_id = c.candidate_id AND att.data_item_type = 100 AND att.resume = 1
+      LEFT JOIN attachment att ON att.attachment_id = (
+        SELECT MAX(a_res.attachment_id) FROM attachment a_res
+        WHERE a_res.data_item_type = 100 AND a_res.data_item_id = c.candidate_id AND a_res.resume = 1
+      )
       LEFT JOIN (
         SELECT data_item_id, MAX(attachment_id) as photo_attachment_id
         FROM attachment
-        WHERE data_item_type = 100 AND (title = 'Foto de Perfil' OR content_type LIKE 'image/%')
+        WHERE data_item_type = 100 AND resume = 0 AND content_type LIKE 'image/%'
         GROUP BY data_item_id
       ) photo_att ON photo_att.data_item_id = c.candidate_id
       ${where}
@@ -402,17 +418,26 @@ export async function mintAttachmentDownloadTokenHandler(req, res) {
     if (sessionError) return sendError(res, sessionError, 401)
 
     const [rows] = await db.execute(
-      `SELECT data_item_id, data_item_type FROM attachment WHERE attachment_id = ? LIMIT 1`,
+      `SELECT data_item_id, data_item_type, resume, title, directory_name FROM attachment WHERE attachment_id = ? LIMIT 1`,
       [id]
     )
     if (rows.length === 0) {
       return sendError(res, 'Anexo não encontrado.', 404)
     }
+    // O portal só serve ao RH anexos de candidato (data_item_type 100): anexos de empresa, contato e
+    // vaga do OpenCATS (contratos etc.) continuam acessíveis apenas pelo OpenCATS
+    if (admin && Number(rows[0].data_item_type) !== 100) {
+      return sendError(res, 'Anexo não encontrado.', 404)
+    }
 
     // data_item_type 100 = candidato no OpenCATS; anexos de empresa/vaga/contato
     // com o mesmo número de registro não pertencem ao candidato
+    // O candidato só baixa o próprio currículo ou foto: outros anexos do registro são documentos do RH
     const isOwnerCandidate =
-      candidate && rows[0].data_item_type === 100 && candidate.candidate_id === rows[0].data_item_id
+      candidate &&
+      rows[0].data_item_type === 100 &&
+      candidate.candidate_id === rows[0].data_item_id &&
+      isCandidateOwnAttachment(rows[0])
     if (!admin && !isOwnerCandidate) {
       return sendError(res, 'Você não tem permissão para baixar este anexo.', 403)
     }
@@ -464,7 +489,7 @@ export async function adminDownloadAttachmentHandler(req, res) {
     const db = await getDb()
     const [rows] = await db.execute(
       `
-      SELECT original_filename, stored_filename, content_type, resume, data_item_id, data_item_type
+      SELECT original_filename, stored_filename, directory_name, content_type, resume, data_item_id, data_item_type, title
       FROM attachment
       WHERE attachment_id = ?
       LIMIT 1
@@ -476,7 +501,8 @@ export async function adminDownloadAttachmentHandler(req, res) {
       return sendError(res, 'Anexo não encontrado.', 404)
     }
 
-    const { original_filename, stored_filename, content_type, resume, data_item_id, data_item_type } = rows[0]
+    const { original_filename, stored_filename, directory_name, content_type, resume, data_item_id, data_item_type } =
+      rows[0]
     const isDocument = resume === 1 || !(content_type || '').startsWith('image/')
 
     if (!isDocument) {
@@ -492,19 +518,31 @@ export async function adminDownloadAttachmentHandler(req, res) {
       const dl = req.query?.dl || null
       const grant = dl ? verifyDownloadToken(dl, id) : null
       const isOwnerCandidate =
-        grant?.subjectType === 'candidate' && data_item_type === 100 && grant.subjectId === data_item_id
-      const isAdminGrant = grant?.subjectType === 'admin'
+        grant?.subjectType === 'candidate' &&
+        data_item_type === 100 &&
+        grant.subjectId === data_item_id &&
+        isCandidateOwnAttachment(rows[0])
+      // RH: só anexos de candidato (ver emissão do token)
+      const isAdminGrant = grant?.subjectType === 'admin' && Number(data_item_type) === 100
 
       if (!isAdminGrant && !isOwnerCandidate) {
         return sendError(res, 'Link de download expirado ou inválido. Solicite o download novamente.', 401)
       }
     }
 
-    // Proteção rigorosa contra Path Traversal
-    const safeStoredFilename = path.basename(stored_filename)
-    const filePath = path.resolve(UPLOAD_DIR, safeStoredFilename)
+    // Anexo do portal: raiz de UPLOAD_DIR. Anexo enviado pelo OpenCATS: attachments/<directory_name>/,
+    // disponível quando o volume de anexos do OpenCATS estiver montado em ATTACHMENTS_PATH (somente leitura).
+    // Proteção contra path traversal: o caminho final precisa ficar dentro da raiz escolhida.
+    const fromOpenCats = Boolean(directory_name && String(directory_name).trim())
+    if (fromOpenCats && !ATTACHMENTS_DIR) {
+      return sendError(res, 'Este anexo foi enviado pelo OpenCATS. Abra-o pelo OpenCATS.', 404)
+    }
+    const root = fromOpenCats ? ATTACHMENTS_DIR : path.resolve(UPLOAD_DIR)
+    const filePath = fromOpenCats
+      ? path.resolve(root, String(directory_name), path.basename(stored_filename))
+      : path.resolve(root, path.basename(stored_filename))
 
-    if (!filePath.startsWith(path.resolve(UPLOAD_DIR))) {
+    if (!filePath.startsWith(root + path.sep)) {
       return sendError(res, 'Acesso negado ao arquivo.', 403)
     }
 
@@ -512,12 +550,31 @@ export async function adminDownloadAttachmentHandler(req, res) {
       return sendError(res, 'Arquivo físico não encontrado no servidor de armazenamento.', 404)
     }
 
-    const safeOriginal = (original_filename || 'curriculo.pdf').replace(/["\r\n]/g, '')
-    res.setHeader('Content-Type', content_type || 'application/octet-stream')
-    res.setHeader('Content-Disposition', `inline; filename="${safeOriginal}"`)
+    // Só PDF e imagens raster abrem no navegador; o resto (DOC/DOCX, HTML, SVG enviados pelo
+    // OpenCATS) é baixado, para nada ser interpretado na origem do portal
+    const type = content_type || 'application/octet-stream'
+    const disposition = INLINE_TYPES.has(type) ? 'inline' : 'attachment'
+    const originalName = String(original_filename || 'curriculo.pdf').replace(/["\r\n]/g, '')
+    const asciiName = originalName.normalize('NFD').replace(/[^\x20-\x7e]/g, '_')
+    res.setHeader('Content-Type', type)
+    res.setHeader(
+      'Content-Disposition',
+      `${disposition}; filename="${asciiName}"; filename*=UTF-8''${encodeURIComponent(originalName)}`
+    )
     res.setHeader('X-Content-Type-Options', 'nosniff')
 
+    // Falha de leitura (arquivo removido entre a checagem e a abertura, permissão) não pode
+    // virar exceção sem tratamento: isso encerrava o processo da API
     const stream = fs.createReadStream(filePath)
+    stream.on('error', (streamErr) => {
+      logger.error(`Falha ao ler anexo ${id}: ${streamErr.code || streamErr.message}`, { requestId: req.id })
+      if (!res.headersSent) sendError(res, 'Arquivo físico não encontrado no servidor de armazenamento.', 404)
+      else res.destroy(streamErr)
+    })
+    // Download interrompido pelo cliente: fecha o arquivo (pipe não fecha a origem sozinho)
+    res.on('close', () => {
+      if (!stream.destroyed) stream.destroy()
+    })
     stream.pipe(res)
   } catch (err) {
     console.error('[/api/admin/attachments/download] Erro:', err.message)

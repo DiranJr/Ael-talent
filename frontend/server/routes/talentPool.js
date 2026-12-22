@@ -16,7 +16,14 @@ import {
 } from '../../src/utils/categories.js'
 import { candidateAuth, getCandidateSessionError } from '../auth/candidateAuth.js'
 import { dummyPasswordVerify, hashPassword, validatePasswordPolicy, verifyPassword } from '../auth/password.js'
-import { authLimiter, emailCooldownLimiter, passwordResetLimiter, registrationLimiter } from '../auth/rateLimit.js'
+import {
+  authLimiter,
+  candidateLoginLimiter,
+  emailCooldownLimiter,
+  passwordResetLimiter,
+  registrationLimiter,
+  resetCodeLimiter,
+} from '../auth/rateLimit.js'
 import { generateResetToken, hashResetToken, signCandidateToken, verifyCandidateToken } from '../auth/tokens.js'
 import { getDb } from '../db.js'
 import { sendFirstAccessEmail, sendPasswordResetEmail } from '../email/index.js'
@@ -25,6 +32,7 @@ import {
   formatCandidateProfile,
   formatWhatsAppUrl,
   getCandidateExtraFields,
+  isCandidateOwnAttachment,
   isJobPublished,
   photoUrl,
   STATUS_MAP,
@@ -33,8 +41,9 @@ import {
   saveCandidatePhoto,
   sendError,
   sendSuccess,
+  textFields,
 } from '../helpers.js'
-import { upload, validateUploadedFile } from '../upload.js'
+import { talentPoolRegistrationUpload, upload, validateUploadedFile } from '../upload.js'
 import { adminAuth } from './admin.js'
 import { getInterestAreas } from './jobs.js'
 
@@ -67,8 +76,31 @@ function readMultiValueField(value, label) {
   return { items }
 }
 
-// Helper: formata objeto completo do candidato para resposta
-async function getFormattedCandidate(db, candidateId) {
+// Campos extras que o próprio candidato preenche no portal (os demais são do RH/OpenCATS)
+const CANDIDATE_VISIBLE_EXTRA_FIELDS = new Set([
+  'Area de Interesse',
+  'Cargo Desejado',
+  'Disponibilidade para Viagens',
+  'CNH',
+  'Escolaridade',
+  'Curso',
+  'Instituicao de Ensino',
+  'Ano de Conclusao',
+  'Tempo de Experiencia',
+  'Ultimo Cargo',
+  'Formacao Academica',
+  'Historico Profissional',
+  'Consentimento LGPD',
+])
+
+/**
+ * Formata o perfil do candidato.
+ * - forStaff (painel do RH): perfil completo, com anexos e o histórico de atividades
+ *   (observações do RH e pedidos LGPD de exclusão).
+ * - candidato (padrão): só os próprios dados; sem campos extras internos, sem anexos
+ *   do RH, sem nome de arquivo em disco e sem o histórico de atividades.
+ */
+async function getFormattedCandidate(db, candidateId, { forStaff = false } = {}) {
   const [candRows] = await db.query('SELECT * FROM candidate WHERE candidate_id = ?', [candidateId])
   if (!candRows.length) return null
   const c = candRows[0]
@@ -97,21 +129,41 @@ async function getFormattedCandidate(db, candidateId) {
   )
 
   const [attachments] = await db.query(
-    `SELECT attachment_id, title, original_filename, stored_filename, content_type, resume, file_size_kb, date_created
+    `SELECT attachment_id, title, original_filename, stored_filename, directory_name, content_type, resume, file_size_kb, date_created
      FROM attachment
      WHERE data_item_type = 100 AND data_item_id = ?
      ORDER BY date_created DESC`,
     [candidateId]
   )
 
-  // O histórico de atividades (observações internas do RH) não é enviado ao candidato
-  return formatCandidateProfile(c, extras, apps, attachments)
+  if (forStaff) {
+    const [activities] = await db.query(
+      `SELECT activity_id, notes, date_created
+       FROM activity
+       WHERE data_item_type = 100 AND data_item_id = ?
+       ORDER BY date_created DESC LIMIT 20`,
+      [candidateId]
+    )
+    return formatCandidateProfile(c, extras, apps, attachments, activities)
+  }
+
+  const profile = formatCandidateProfile(
+    c,
+    extras,
+    apps,
+    attachments.filter((a) => isCandidateOwnAttachment(a))
+  )
+  profile.extra_fields = Object.fromEntries(
+    Object.entries(extras).filter(([name]) => CANDIDATE_VISIBLE_EXTRA_FIELDS.has(name))
+  )
+  profile.attachments = profile.attachments.map(({ stored_filename: _stored, directory_name: _dir, ...rest }) => rest)
+  return profile
 }
 
 // ============================================================================
 // 1. LOOKUP DE STATUS DE CADASTRO POR E-MAIL (Verificação de Disponibilidade)
 // ============================================================================
-router.get('/lookup', async (req, res) => {
+router.get('/lookup', textFields('email'), async (req, res) => {
   try {
     const { email } = req.query
     if (!email?.trim()) {
@@ -138,7 +190,7 @@ router.get('/lookup', async (req, res) => {
 // ============================================================================
 // 2. LOGIN DO CANDIDATO (candidate_auth + Proteção contra Força Bruta & Lockout)
 // ============================================================================
-router.post('/login', authLimiter, async (req, res) => {
+router.post('/login', candidateLoginLimiter, textFields('email', 'password'), async (req, res) => {
   try {
     const { email, password } = req.body
     if (!email?.trim()) {
@@ -195,7 +247,11 @@ router.post('/login', authLimiter, async (req, res) => {
       return sendError(res, 'Informe sua senha de acesso.', 400)
     }
 
-    const passwordMatch = verifyPassword(password, auth.password_hash)
+    // As senhas são gravadas sem espaços nas pontas (hashPassword(password.trim())): aceita a digitada como foi
+    // e também sem os espaços, para quem criou a senha com espaço no início ou no fim
+    const passwordMatch =
+      verifyPassword(password, auth.password_hash) ||
+      (password.trim() !== password && verifyPassword(password.trim(), auth.password_hash))
 
     if (!passwordMatch) {
       // Bloqueio já vencido zera a contagem: sem isso, um erro a cada 15 min manteria a conta travada
@@ -249,7 +305,7 @@ router.post('/login', authLimiter, async (req, res) => {
 // ============================================================================
 // 3. DEFINIR / ALTERAR SENHA DO CANDIDATO
 // ============================================================================
-router.post('/set-password', authLimiter, async (req, res) => {
+router.post('/set-password', authLimiter, textFields('email', 'password', 'current_password'), async (req, res) => {
   try {
     const { email, password, current_password } = req.body
     if (!email?.trim() || !password?.trim()) {
@@ -293,7 +349,11 @@ router.post('/set-password', authLimiter, async (req, res) => {
 
     // 2. Se não está autenticado por token mas possui senha configurada, exige senha atual
     if (!isAuthorized && authRows.length > 0 && authRows[0].password_hash) {
-      if (current_password?.trim() && verifyPassword(current_password, authRows[0].password_hash)) {
+      if (
+        current_password?.trim() &&
+        (verifyPassword(current_password, authRows[0].password_hash) ||
+          verifyPassword(current_password.trim(), authRows[0].password_hash))
+      ) {
         isAuthorized = true
       }
     }
@@ -350,7 +410,7 @@ router.post('/set-password', authLimiter, async (req, res) => {
 // ============================================================================
 // 4. SOLICITAÇÃO DE RECUPERAÇÃO DE SENHA (Forgot Password — Brevo E-mail)
 // ============================================================================
-router.post('/forgot-password', passwordResetLimiter, emailCooldownLimiter, async (req, res) => {
+router.post('/forgot-password', textFields('email'), passwordResetLimiter, emailCooldownLimiter, async (req, res) => {
   try {
     const { email } = req.body
     if (!email?.trim()) {
@@ -431,7 +491,7 @@ router.post('/forgot-password', passwordResetLimiter, emailCooldownLimiter, asyn
 // ============================================================================
 // 4.1. SOLICITAÇÃO DE PRIMEIRO ACESSO (First Access — Brevo E-mail)
 // ============================================================================
-router.post('/first-access', passwordResetLimiter, emailCooldownLimiter, async (req, res) => {
+router.post('/first-access', textFields('email'), passwordResetLimiter, emailCooldownLimiter, async (req, res) => {
   try {
     const { email } = req.body
     if (!email?.trim()) {
@@ -513,7 +573,7 @@ router.post('/first-access', passwordResetLimiter, emailCooldownLimiter, async (
 // ============================================================================
 // 5. REDEFINIÇÃO DE SENHA COM CÓDIGO DE 6 DÍGITOS (Reset Password)
 // ============================================================================
-router.post('/reset-password', passwordResetLimiter, async (req, res) => {
+router.post('/reset-password', resetCodeLimiter, textFields('code', 'token', 'password'), async (req, res) => {
   try {
     const rawCode = (req.body.code || req.body.token || '').toString().trim()
     const { password } = req.body
@@ -609,15 +669,45 @@ router.get('/me', candidateAuth, async (req, res) => {
 router.post(
   '/register',
   registrationLimiter,
-  upload.fields([
-    { name: 'resume', maxCount: 1 },
-    { name: 'photo', maxCount: 1 },
-  ]),
+  talentPoolRegistrationUpload,
+  textFields(
+    'email',
+    'password',
+    'current_password',
+    'code',
+    'token',
+    'first_name',
+    'last_name',
+    'phone',
+    'city',
+    'state',
+    'linkedin',
+    'desired_role',
+    'travel_availability',
+    'can_relocate',
+    'desired_pay',
+    'experience_years',
+    'notes',
+    'consent_lgpd',
+    'job_id',
+    'current_employer',
+    'last_role',
+    'education_level',
+    'course',
+    'institution',
+    'graduation_year',
+    'address'
+  ),
   async (req, res) => {
     const db = await getDb()
     const conn = await db.getConnection()
 
     try {
+      // READ COMMITTED só nesta transação: em REPEATABLE READ, as buscas/remoções sem resultado
+      // nos registros de um candidato novo (extra_field, attachment) travam o fim do índice
+      // (gap lock), e cadastros simultâneos entravam em deadlock (500). A unicidade do e-mail
+      // continua garantida pelo índice único idx_candidate_email1_unique.
+      await conn.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
       await conn.beginTransaction()
 
       const {
@@ -891,15 +981,17 @@ router.post(
       // 4. ANEXO DE CURRÍCULO E FOTO DE PERFIL
       let attachmentId = null
       if (resumeFile) {
-        attachmentId = await saveCandidateAttachment(conn, candidateId, resumeFile)
+        attachmentId = await saveCandidateAttachment(conn, candidateId, resumeFile, { isNewCandidate: isNew })
       }
       let photoAttachmentId = null
       if (photoFile) {
-        photoAttachmentId = await saveCandidatePhoto(conn, candidateId, photoFile)
+        photoAttachmentId = await saveCandidatePhoto(conn, candidateId, photoFile, { isNewCandidate: isNew })
       }
 
       // 5. SE `job_id` INFORMADO, VINCULA AO PIPELINE DA VAGA
       let appliedJobTitle = null
+      // Vaga informada que não aceita mais candidaturas: o perfil é salvo, e a resposta avisa
+      let jobUnavailable = false
       if (job_id) {
         const jobId = parseInt(job_id)
         if (jobId) {
@@ -908,6 +1000,7 @@ router.post(
             [jobId]
           )
           const jobIsOpen = jobCheck.length > 0 && isJobPublished(jobCheck[0])
+          jobUnavailable = !jobIsOpen
           if (jobIsOpen) {
             appliedJobTitle = jobCheck[0].title
 
@@ -973,12 +1066,15 @@ router.post(
           attachment_id: attachmentId,
           photo_attachment_id: photoAttachmentId,
           job_title: appliedJobTitle,
+          job_unavailable: jobUnavailable,
         },
         appliedJobTitle
           ? `Candidatura para a vaga "${appliedJobTitle}" realizada com sucesso!`
-          : isNew
-            ? 'Cadastro realizado com sucesso no Banco de Talentos da A&L Engenharia!'
-            : 'Perfil atualizado com sucesso no Banco de Talentos!',
+          : jobUnavailable
+            ? 'Seu perfil foi salvo no Banco de Talentos, mas esta vaga não está mais aceitando candidaturas.'
+            : isNew
+              ? 'Cadastro realizado com sucesso no Banco de Talentos da A&L Engenharia!'
+              : 'Perfil atualizado com sucesso no Banco de Talentos!',
         200
       )
     } catch (err) {
@@ -1154,7 +1250,9 @@ router.get('/candidates', adminAuth, async (req, res) => {
       const areaKey = categoryKey(area)
       const isListedArea = (await getInterestAreas(db)).some((item) => categoryKey(item) === areaKey)
       const areaCondition = isListedArea
-        ? `LOCATE(CONCAT(';', ?, ';'), CONCAT(';', REGEXP_REPLACE(TRIM(ef_area.value), '[[:space:]]*;[[:space:]]*', ';'), ';')) > 0`
+        ? // Separador do portal é ';'; valores digitados pelo RH no OpenCATS podem usar ','
+          `(LOCATE(CONCAT(';', ?, ';'), CONCAT(';', REGEXP_REPLACE(TRIM(ef_area.value), '[[:space:]]*;[[:space:]]*', ';'), ';')) > 0
+            OR LOCATE(CONCAT(';', ?, ';'), CONCAT(';', REGEXP_REPLACE(TRIM(ef_area.value), '[[:space:]]*[;,][[:space:]]*', ';'), ';')) > 0)`
         : 'ef_area.value LIKE ?'
 
       whereClauses.push(`EXISTS (
@@ -1164,7 +1262,8 @@ router.get('/candidates', adminAuth, async (req, res) => {
           AND ef_area.field_name = 'Area de Interesse'
           AND ${areaCondition}
       )`)
-      params.push(isListedArea ? area.trim() : `%${area.trim()}%`)
+      if (isListedArea) params.push(area.trim(), area.trim())
+      else params.push(`%${area.trim()}%`)
     }
 
     if (experience?.trim()) {
@@ -1239,7 +1338,7 @@ router.get('/candidates', adminAuth, async (req, res) => {
       LEFT JOIN (
         SELECT data_item_id, MAX(attachment_id) as photo_attachment_id
         FROM attachment
-        WHERE data_item_type = 100 AND (title = 'Foto de Perfil' OR content_type LIKE 'image/%')
+        WHERE data_item_type = 100 AND resume = 0 AND content_type LIKE 'image/%'
         GROUP BY data_item_id
       ) photo_att ON photo_att.data_item_id = c.candidate_id
       ${whereSql}
@@ -1351,7 +1450,7 @@ router.get('/candidates/:id', adminAuth, async (req, res) => {
       return sendError(res, 'ID inválido.', 400)
     }
 
-    const candidate = await getFormattedCandidate(db, candidateId)
+    const candidate = await getFormattedCandidate(db, candidateId, { forStaff: true })
     if (!candidate) {
       return sendError(res, 'Candidato não encontrado.', 404)
     }

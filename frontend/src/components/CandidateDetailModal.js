@@ -1,4 +1,5 @@
 import { adminGetTalentPoolCandidateDetail, isSessionInterrupted, openAdminAttachment } from '../api.js'
+import { pickResumeAttachment } from '../utils/attachments.js'
 import { showToast } from './Toast.js'
 
 /**
@@ -40,7 +41,8 @@ export function renderCandidateDetailHtml(c) {
   const apps = c.applications || []
   const acts = c.activities || []
   const atts = c.attachments || []
-  const mainAttachmentId = c.attachment_id || atts[0]?.attachment_id
+  const resumeAttachment = pickResumeAttachment(c)
+  const mainAttachmentId = resumeAttachment?.id
   const skills = Array.isArray(c.key_skills)
     ? c.key_skills
     : typeof c.key_skills === 'string' && c.key_skills.trim()
@@ -100,7 +102,7 @@ export function renderCandidateDetailHtml(c) {
         <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="color: var(--ael-green-base); flex-shrink: 0;"><path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/><polyline points="14 2 14 8 20 8"/></svg>
         <div style="flex: 1;">
           <div style="font-weight: 700; font-size: 0.875rem; color: var(--ael-ink);">Currículo Anexado</div>
-          <div style="font-size: 0.75rem; color: var(--ael-muted);">${escHtml(c.original_filename || atts[0]?.original_filename || 'Documento do Candidato')}</div>
+          <div style="font-size: 0.75rem; color: var(--ael-muted);">${escHtml(resumeAttachment?.filename || 'Documento do Candidato')}</div>
         </div>
         <button type="button" class="btn btn-sm btn-primary js-open-attachment" data-attachment-id="${escAttr(mainAttachmentId)}" style="gap: 0.35rem; font-size: 0.75rem; padding: 0.35rem 0.75rem;">
           📄 Abrir / Baixar

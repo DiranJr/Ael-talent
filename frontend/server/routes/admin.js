@@ -349,7 +349,10 @@ export async function adminStatsHandler(req, res) {
       FROM candidate_joborder cj
       JOIN candidate c ON cj.candidate_id = c.candidate_id
       JOIN joborder jo ON cj.joborder_id = jo.joborder_id
-      LEFT JOIN attachment att ON att.data_item_id = c.candidate_id AND att.data_item_type = 100 AND att.resume = 1
+      LEFT JOIN attachment att ON att.attachment_id = (
+        SELECT MAX(a_res.attachment_id) FROM attachment a_res
+        WHERE a_res.data_item_type = 100 AND a_res.data_item_id = c.candidate_id AND a_res.resume = 1
+      )
       WHERE c.is_active = 1 ${appScopeWhere}
       ORDER BY cj.date_created DESC
       LIMIT 6

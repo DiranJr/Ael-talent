@@ -1,10 +1,10 @@
 import {
+  candidateFirstAccess,
   candidateForgotPassword,
   candidateGetMe,
   candidateLogin,
   candidateRequestDeletion,
   candidateResetPassword,
-  candidateSetPassword,
   clearCandidateAuth,
   getCandidateToken,
   getFilters,
@@ -99,6 +99,8 @@ function renderAuthScreen(appEl, departments, initialParams = {}, jobsList = [])
   let currentMode = initialParams?.token ? 'reset' : 'login'
   let pendingEmail = ''
   let resetToken = initialParams?.token || ''
+  // Origem do código de 6 dígitos: 'forgot' (recuperação) ou 'first_access' (primeira senha)
+  let codeFlow = 'forgot'
   let resendCooldownSec = 0
   let resendTimer = null
 
@@ -330,7 +332,7 @@ function renderAuthScreen(appEl, departments, initialParams = {}, jobsList = [])
           </div>
           <h2 style="font-size: 1.5rem; font-weight: 800; color: var(--ael-ink);">Primeiro Acesso</h2>
           <p style="font-size: 0.875rem; color: var(--ael-muted); margin-top: 0.25rem;">
-            Cadastre sua senha segura para gerenciar seu perfil.
+            Informe o e-mail usado no cadastro. Enviaremos um código de 6 dígitos para você criar sua senha.
           </p>
         </div>
 
@@ -340,29 +342,9 @@ function renderAuthScreen(appEl, departments, initialParams = {}, jobsList = [])
             <input id="first-email" type="email" class="form-control" placeholder="seu.email@exemplo.com" value="${escAttr(pendingEmail)}" required />
           </div>
 
-          <div class="form-group">
-            <label class="form-label" for="first-pass">Nova Senha (mínimo 8 caracteres) *</label>
-            <div style="position: relative;">
-              <input id="first-pass" type="password" class="form-control" placeholder="Crie sua nova senha segura" minlength="8" style="padding-right: 2.75rem;" required />
-              <button type="button" class="btn-toggle-pwd" data-target="first-pass" style="position: absolute; right: 0.75rem; top: 50%; transform: translateY(-50%); background: none; border: none; cursor: pointer; color: var(--ael-muted); padding: 0.25rem;">
-                <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
-              </button>
-            </div>
-          </div>
-
-          <div class="form-group">
-            <label class="form-label" for="first-pass-confirm">Confirmar Nova Senha *</label>
-            <div style="position: relative;">
-              <input id="first-pass-confirm" type="password" class="form-control" placeholder="Repita a nova senha" minlength="8" style="padding-right: 2.75rem;" required />
-              <button type="button" class="btn-toggle-pwd" data-target="first-pass-confirm" style="position: absolute; right: 0.75rem; top: 50%; transform: translateY(-50%); background: none; border: none; cursor: pointer; color: var(--ael-muted); padding: 0.25rem;">
-                <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>
-              </button>
-            </div>
-          </div>
-
           <div style="display: flex; flex-direction: column; gap: 0.75rem; margin-top: 1.5rem;">
             <button type="submit" class="btn btn-primary btn-full btn-lg" id="first-submit-btn">
-              <span>Salvar Senha & Acessar</span>
+              <span>Enviar Código de Acesso</span>
             </button>
             <button type="button" class="btn btn-outline btn-full" id="first-cancel-btn">
               Voltar ao Login
@@ -477,6 +459,7 @@ function renderAuthScreen(appEl, departments, initialParams = {}, jobsList = [])
         await candidateForgotPassword(email)
         pendingEmail = email
         resetToken = ''
+        codeFlow = 'forgot'
 
         showToast({
           title: 'Código Enviado',
@@ -502,7 +485,8 @@ function renderAuthScreen(appEl, departments, initialParams = {}, jobsList = [])
       btn.textContent = 'Enviando novo código...'
 
       try {
-        await candidateForgotPassword(pendingEmail)
+        if (codeFlow === 'first_access') await candidateFirstAccess(pendingEmail)
+        else await candidateForgotPassword(pendingEmail)
         showToast({
           title: 'Código Reenviado',
           message: 'Um novo código de 6 dígitos foi enviado para seu e-mail.',
@@ -563,32 +547,32 @@ function renderAuthScreen(appEl, departments, initialParams = {}, jobsList = [])
     document.getElementById('candidate-first-access-form')?.addEventListener('submit', async (e) => {
       e.preventDefault()
       const email = document.getElementById('first-email').value.trim()
-      const pass = document.getElementById('first-pass').value
-      const pass2 = document.getElementById('first-pass-confirm').value
-
-      if (pass !== pass2) {
-        showToast({ title: 'Senhas Diferentes', message: 'A confirmação de senha não coincide.', type: 'error' })
-        return
-      }
-
-      if (pass.length < 8) {
-        showToast({ title: 'Senha Curta', message: 'A nova senha deve ter no mínimo 8 caracteres.', type: 'error' })
+      if (!email) {
+        showToast({ title: 'E-mail obrigatório', message: 'Informe seu e-mail cadastrado.', type: 'error' })
         return
       }
 
       const btn = document.getElementById('first-submit-btn')
       btn.disabled = true
-      btn.querySelector('span').textContent = 'Salvando...'
+      btn.querySelector('span').textContent = 'Enviando código...'
 
       try {
-        const res = await candidateSetPassword(email, pass)
-        setCandidateAuth(res.token, res.candidate)
-        showToast({ title: 'Senha Cadastrada', message: res.message || 'Senha criada com sucesso!', type: 'success' })
-        renderPortalDashboard(appEl, res.candidate, departments, jobsList)
+        await candidateFirstAccess(email)
+        pendingEmail = email
+        resetToken = ''
+        codeFlow = 'first_access'
+        showToast({
+          title: 'Código Enviado',
+          message: 'Se o e-mail estiver cadastrado, você receberá um código de 6 dígitos para criar sua senha.',
+          type: 'success',
+        })
+        startResendCooldown(60)
+        currentMode = 'reset'
+        renderForm()
       } catch (err) {
-        showToast({ title: 'Erro ao Cadastrar Senha', message: err.message, type: 'error' })
+        showToast({ title: 'Aviso', message: err.message, type: 'error' })
         btn.disabled = false
-        btn.querySelector('span').textContent = 'Salvar Senha & Acessar'
+        btn.querySelector('span').textContent = 'Enviar Código de Acesso'
       }
     })
   }
@@ -598,6 +582,19 @@ function renderAuthScreen(appEl, departments, initialParams = {}, jobsList = [])
 
 // ─── DASHBOARD DO CANDIDATO ──────────────────────────────────
 function renderPortalDashboard(appEl, cand, departments, jobsList = []) {
+  // Sessão expirada ou revogada (ex.: senha alterada em outro dispositivo): volta ao login
+  function sessionExpired(err) {
+    if (err?.status !== 401) return false
+    clearCandidateAuth()
+    showToast({
+      title: 'Sessão Encerrada',
+      message: err.message || 'Sua sessão expirou. Entre novamente para continuar.',
+      type: 'error',
+    })
+    renderAuthScreen(appEl, departments, {}, jobsList)
+    return true
+  }
+
   let activeTab = 'candidaturas' // 'candidaturas' ou 'perfil'
 
   function renderView() {
@@ -881,10 +878,10 @@ function renderPortalDashboard(appEl, cand, departments, jobsList = []) {
                   </div>
                   <div style="flex: 1; min-width: 0;">
                     <div style="font-weight: 700; font-size: 0.9375rem; color: var(--ael-ink); margin-bottom: 0.25rem;">Currículo</div>
-                    <div id="edit-resume-current" style="font-size: 0.8125rem; color: var(--ael-muted); margin-bottom: 0.75rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">
+                    <div id="edit-resume-current" style="font-size: 0.8125rem; color: var(--ael-muted); margin-bottom: 0.75rem; min-width: 0;">
                       ${
                         cand.resume_attachment_id
-                          ? `Arquivo atual: <button type="button" class="js-open-resume" data-attachment-id="${cand.resume_attachment_id}" style="background:none; border:none; padding:0; cursor:pointer; color: var(--ael-green-base); font-weight: 600; text-decoration: underline; font-size: inherit; font-family: inherit;">${escHtml(cand.resume_filename || 'currículo.pdf')}</button>`
+                          ? `Arquivo atual: <button type="button" class="js-open-resume" data-attachment-id="${cand.resume_attachment_id}" style="background:none; border:none; padding:0; cursor:pointer; color: var(--ael-green-base); font-weight: 600; text-decoration: underline; font-size: inherit; font-family: inherit; text-align: left; overflow-wrap: anywhere; word-break: break-word;">${escHtml(cand.resume_filename || 'currículo.pdf')}</button>`
                           : 'Nenhum currículo anexado ainda. Adicione um para aumentar suas chances nas vagas.'
                       }
                     </div>
@@ -1293,6 +1290,7 @@ function renderPortalDashboard(appEl, cand, departments, jobsList = []) {
         activeTab = 'candidaturas'
         renderView()
       } catch (err) {
+        if (sessionExpired(err)) return
         showToast({ title: 'Erro ao Salvar', message: err.message, type: 'error' })
         btn.disabled = false
         btn.querySelector('span').textContent = 'Salvar Alterações'
@@ -1339,6 +1337,7 @@ function renderPortalDashboard(appEl, cand, departments, jobsList = []) {
           if (ref?.success && ref.candidate) cand = ref.candidate
           renderView()
         } catch (err) {
+          if (sessionExpired(err)) return
           showToast({ title: 'Erro ao candidatar-se', message: err.message, type: 'error' })
           targetBtn.disabled = false
           targetBtn.innerHTML = '<span>⚡ Candidatar-se</span>'
@@ -1382,6 +1381,7 @@ function renderPortalDashboard(appEl, cand, departments, jobsList = []) {
         if (ref?.success && ref.candidate) cand = ref.candidate
         renderView()
       } catch (err) {
+        if (sessionExpired(err)) return
         showToast({ title: 'Erro no Upload', message: err.message, type: 'error' })
       }
     }
@@ -1425,6 +1425,7 @@ function renderPortalDashboard(appEl, cand, departments, jobsList = []) {
         if (ref?.success && ref.candidate) cand = ref.candidate
         renderView()
       } catch (err) {
+        if (sessionExpired(err)) return
         showToast({ title: 'Erro no Upload', message: err.message, type: 'error' })
       }
     }

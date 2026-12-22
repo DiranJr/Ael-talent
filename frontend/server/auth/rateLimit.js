@@ -7,6 +7,42 @@ import rateLimit from 'express-rate-limit'
 export const isTestEnv = () => process.env.NODE_ENV === 'test'
 
 /**
+ * Login do candidato: 10 tentativas MALSUCEDIDAS a cada 15 minutos por IP.
+ * Logins corretos não consomem a cota: candidatos no mesmo Wi-Fi de canteiro ou atrás
+ * de CGNAT móvel compartilham o IP. Força bruta segue contida por esta cota e pelo
+ * bloqueio da conta após 5 senhas erradas.
+ */
+export const candidateLoginLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  skipSuccessfulRequests: true,
+  max: process.env.NODE_ENV === 'production' ? 10 : 500,
+  standardHeaders: true,
+  legacyHeaders: false,
+  skip: (req) => isTestEnv() && req.headers['x-test-bypass'] === 'ael-test-suite',
+  message: {
+    error: 'Muitas tentativas de login sem sucesso a partir deste endereço. Tente novamente em 15 minutos.',
+  },
+})
+
+/**
+ * Confirmação do código de redefinição/primeiro acesso: 5 tentativas MALSUCEDIDAS por IP
+ * a cada 15 minutos, separadas da cota de envio de códigos (passwordResetLimiter), para
+ * quem pede o código não ser bloqueado ao digitá-lo.
+ */
+export const resetCodeLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  skipSuccessfulRequests: true,
+  // O código não é ligado ao e-mail (o link do e-mail leva só o código): o limite fica igual ao anterior
+  max: process.env.NODE_ENV === 'production' ? 5 : 200,
+  standardHeaders: true,
+  legacyHeaders: false,
+  skip: (req) => isTestEnv() && req.headers['x-test-bypass'] === 'ael-test-suite',
+  message: {
+    error: 'Muitas tentativas de código inválido. Tente novamente em 15 minutos.',
+  },
+})
+
+/**
  * Limitador para tentativas de login de candidatos e definição de senha
  * Em produção: 10 requisições a cada 15 minutos por IP
  * Em desenvolvimento: 500 requisições
@@ -148,7 +184,7 @@ export function emailCooldownLimiter(req, res, next) {
     return next()
   }
 
-  const email = (req.body?.email || '').trim().toLowerCase()
+  const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : ''
   const ip = req.ip || req.socket?.remoteAddress || 'unknown'
   const key = `${ip}:${email}`
 

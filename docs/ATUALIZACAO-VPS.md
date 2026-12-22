@@ -1,167 +1,430 @@
-# Atualização manual da VPS — sprint de estabilização (dez/2026)
+# Atualização manual da VPS por release (sem git)
 
-Procedimento para levar a `main` desta sprint à produção (`/opt/ael/Ael-talent`).
-Executado **somente pelo responsável pela VPS**. Nenhum passo é automático: o
-push na `main` não dispara deploy (o único workflow, `.github/workflows/ci.yml`,
-só testa).
+A instalação de produção não usa Git: **não rode `git pull` na VPS**. Cada versão vira uma
+release nova em `/opt/ael/releases`, montada a partir do tarball do SHA aprovado no CI.
 
-Cada etapa termina com uma **verificação**. Se ela falhar, **pare** e siga a
-coluna "Se falhar". Até a etapa 6 nada em produção muda de comportamento.
+Ele leva um SHA da `main` (já aprovado no CI) para a produção. Só o responsável
+pela VPS o executa. Nenhum passo é automático: o push na `main` não dispara deploy,
+porque o único workflow, `.github/workflows/ci.yml`, apenas testa.
 
-| Etapa | O que faz | Para o site? |
+**Premissas da instalação atual**
+
+- A instalação não usa Git. As releases são preparadas em `/opt/ael/releases`, a
+  configuração fica em `.env.production` e os volumes Docker são persistentes.
+- A produção roda o SHA `417da0e98d220458a254ba8f339ac50497b4c9ff`.
+- Os containers são `ael_api_prod`, `ael_db_prod` e `ael_web_prod`, criados pelo
+  `docker-compose.prod.yml`.
+- Os volumes têm nome fixo no compose: `ael_mariadb_data`, `ael_uploads_data` e
+  `ael_attachments_data`. A rede também: `ael_production_network`. Por isso eles
+  **não** recebem o prefixo do nome do projeto. Os nomes dos containers também são
+  fixos (`container_name`). Se o compose rodar com **outro** nome de projeto, ele
+  tenta criar um segundo `ael_api_prod` e falha com *"container name already in use"*.
+  Por isso todos os comandos usam `-p "$PROJ"`, o nome de projeto descoberto na etapa 1.
+
+**O que esta versão muda na produção** (hotfix de upload + auditoria de regressão)
+
+- **Sem migração nova.** Só confira as 004 a 007 (etapa 1).
+- **API:** foto e currículo aceitos no mesmo envio do cadastro, além das correções da auditoria.
+- **Frontend (`dist`):** Primeiro Acesso por código, validação do currículo antes do envio,
+  aviso de vaga encerrada e sessão expirada.
+- **Compose:** a API passa a montar o volume `ael_attachments_data` **somente leitura** em
+  `/app/opencats/attachments`, com `ATTACHMENTS_PATH`. Assim o RH baixa pelo painel os anexos
+  enviados pelo OpenCATS. Nenhum outro serviço muda.
+- **Nginx:** nenhuma mudança obrigatória. O navegador limita foto + currículo a 9,5 MB, abaixo
+  do `client_max_body_size 10M`. Subir para `12M` é opcional e decisão sua (etapa 1).
+
+**Regras que valem para todas as etapas**
+
+- Só o container `api` é recriado (`up -d --no-deps --no-build --force-recreate api`). Nunca rode
+  `docker compose up -d` sem o nome do serviço. Nunca rode `down`, `rm -v` ou
+  `volume rm`.
+- O container `web` (OpenCATS) monta `./opencats` **da instalação em que foi criado**.
+  O tarball do GitHub não contém `opencats/config.php`, `opencats/vendor/` nem
+  `opencats/INSTALL_BLOCK`. Recriar o `web` a partir da release nova deixaria o
+  OpenCATS quebrado e com o instalador liberado. Portanto **nunca apague o diretório
+  de origem do `web`** (anotado em `WEB_SRC` na etapa 1).
+- Todo `docker compose` recebe `-p "$PROJ"`, `--env-file <arquivo absoluto>` e
+  `-f <compose absoluto>`. Sem `--env-file`, o compose procura `.env`, que não existe
+  na release. Ele então interpola `APP_URL`, `DB_PASS` e os segredos como texto vazio,
+  e a API se recusa a iniciar.
+- `sudo` descarta variáveis exportadas. Passe-as na mesma linha
+  (`sudo APP_DIR=... bash ...`).
+- O `.env.production` da release fica com modo 600 e dono root. Por isso todo `docker compose`
+  roda com `sudo`; sem ele o compose não consegue ler o arquivo e para com erro.
+- Cada etapa termina com uma **verificação**. Se ela falhar, **PARE**. Até a etapa 6,
+  nada muda em produção.
+
+| Etapa | O que faz | Afeta o site? |
 |---|---|---|
-| 1 | Conferências | Não |
-| 2 | Backup completo | Não |
-| 3 | Baixar o código novo | Não |
-| 4 | Migrações 006 e 007 (compatíveis com a versão atual) | Não |
+| 0 | Variáveis | Não |
+| 1 | Descoberta e conferências | Não |
+| 2 | Preparar a release nova | Não |
+| 3 | Backup completo | Não |
+| 4 | Migrações, se faltarem | Não (são idempotentes e compatíveis com a 417da0e) |
 | 5 | Build do frontend e da imagem | Não |
-| 6 | Recriar só o container da API | ~20 s na API |
-| 7 | Verificação final | Não |
+| 6 | Trocar só a API | cerca de 20 s na API |
+| 7 | Atualizar o `dist` servido pelo Nginx | Não |
+| 8 | Verificação final | Não |
+| 9 | Rollback, se necessário | cerca de 20 s na API |
 
 ---
 
-## 1. Conferências
+## 0. Variáveis (abra um único shell e use-o até o fim)
 
 ```bash
-cd /opt/ael/Ael-talent
-git status --short
-git rev-parse HEAD | tee ~/ael_sha_anterior.txt
-docker inspect -f '{{.Image}}' ael_api_prod | tee ~/ael_imagem_anterior.txt
-docker exec ael_api_prod printenv APP_URL UPLOAD_PATH
-docker exec ael_api_prod sh -c 'echo "volume: $(ls -1 /app/opencats/upload 2>/dev/null | wc -l)"; echo "fora do volume: $(ls -1 /opencats/upload 2>/dev/null | wc -l)"'
-grep -cE '^APP_URL=https://' .env
-grep -E '^(SESSION_SECRET|ADMIN_SESSION_SECRET)=' .env | grep -ciE 'cole_aqui|gere_|exemplo|change_?me'
-sudo nginx -T 2>/dev/null | grep -E '^\s*root '
-df -h /opt/ael
+set -u
+NEW_SHA=<SHA de 40 caracteres da main aprovado no CI>
+SHA7=${NEW_SHA:0:7}
+PREV_SHA=417da0e98d220458a254ba8f339ac50497b4c9ff
+REL_ROOT=/opt/ael/releases
+NEW="$REL_ROOT/$(date +%Y%m%d)-$SHA7"
+LOGDIR=~/ael-deploy-$SHA7; mkdir -p "$LOGDIR"
+echo "$NEW_SHA" | grep -Eq '^[0-9a-f]{40}$' && echo OK
 ```
 
-| Verificação | Esperado | Se falhar |
-|---|---|---|
-| `git status --short` | vazio | Há alterações locais (provavelmente no `docker-compose.prod.yml`). Guarde-as: `git diff > ~/ael_alteracoes_locais.patch && git stash`. A versão nova do compose já repassa `APP_URL` e `UPLOAD_PATH` à API; compare o patch com ela antes de reaplicar qualquer coisa. |
-| `grep -c APP_URL` | `1` | O compose novo lê `APP_URL` do `.env`. Acrescente `APP_URL=https://carreiras.grupoaelengenharia.com.br` (o domínio real) ao `.env`. Sem isso a API **não inicia**. Se você usa outro arquivo (`--env-file .env.production`), confira nele e use o mesmo `--env-file` em todos os comandos `docker compose` abaixo. |
-| segredos de exemplo | `0` | A API nova recusa iniciar com os textos de exemplo dos `.env.*.example`. Gere novos valores (`openssl rand -hex 32`) antes de continuar. Isso encerra as sessões abertas. |
-| `fora do volume` | `0` | Há currículos gravados fora do volume (somem ao recriar o container). Antes da etapa 6: `docker exec ael_api_prod sh -c 'cp -an /opencats/upload/. /app/opencats/upload/'` e confira a contagem de novo. |
-| `root` do Nginx | caminho do `dist` | Anote. Se não for `/opt/ael/Ael-talent/frontend/dist`, use `FRONTEND_DIST_DIR=<caminho>` no backup e copie o `dist` novo para lá na etapa 6. |
-| `df -h` | ≥ 2 GB livres | Libere espaço antes do backup. |
+**Pare se:** a saída não for `OK`, ou se o CI do `NEW_SHA` não estiver verde no GitHub.
 
-## 2. Backup completo
-
-O script de backup novo vem do commit que será implantado (o antigo deixava os currículos de fora).
+## 1. Descoberta e conferências (somente leitura)
 
 ```bash
-cd /opt/ael/Ael-talent
-git fetch origin
-git show origin/main:scripts/backup-production.sh > /tmp/ael-backup-production.sh
-sudo APP_DIR=/opt/ael/Ael-talent BACKUP_LABEL=pre-deploy SAVE_API_IMAGE=1 bash /tmp/ael-backup-production.sh
-B=$(ls -1dt /opt/ael/backups/ael_backup_*_pre-deploy | head -1); echo "$B" | tee ~/ael_backup_dir.txt
-sudo APP_DIR=/opt/ael/Ael-talent bash /tmp/ael-backup-production.sh --verify "$B"
-docker tag "$(cat ~/ael_imagem_anterior.txt)" ael-talent-api:rollback
+for c in ael_api_prod ael_db_prod ael_web_prod; do
+  docker inspect -f '{{.Name}} | projeto={{index .Config.Labels "com.docker.compose.project"}} | dir={{index .Config.Labels "com.docker.compose.project.working_dir"}} | compose={{index .Config.Labels "com.docker.compose.project.config_files"}} | env={{index .Config.Labels "com.docker.compose.project.environment_file"}} | imagem={{.Config.Image}} {{.Image}} | {{.State.Status}}' "$c"
+done | tee "$LOGDIR/01-containers.txt"
 ```
 
-**Esperado:** as duas execuções terminam com código 0 e o diretório contém `BACKUP_COMPLETED`.
-**Se falhar:** não continue. O diretório vira `*.FAILED` e o motivo está em `backup.log` dentro dele.
-
-## 3. Baixar o código novo
+Preencha as variáveis com os valores exibidos:
 
 ```bash
-cd /opt/ael/Ael-talent
-git switch main
-git pull --ff-only origin main
-git rev-parse HEAD
+PROJ=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project"}}' ael_api_prod)
+CUR=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' ael_api_prod)
+CUR_COMPOSE=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project.config_files"}}' ael_api_prod)
+CUR_ENV=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project.environment_file"}}' ael_api_prod)
+[ -n "$CUR_ENV" ] || CUR_ENV="$CUR/.env.production"   # rótulo ausente em versões antigas do compose
+CUR_IMG_ID=$(docker inspect -f '{{.Image}}' ael_api_prod)
+WEB_SRC=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/var/www/html"}}{{.Source}}{{end}}{{end}}' ael_web_prod)
+printf 'PROJ=%s\nCUR=%s\nCUR_COMPOSE=%s\nCUR_ENV=%s\nCUR_IMG_ID=%s\nWEB_SRC=%s\n' \
+  "$PROJ" "$CUR" "$CUR_COMPOSE" "$CUR_ENV" "$CUR_IMG_ID" "$WEB_SRC" | tee "$LOGDIR/01-vars.txt"
+ls -l "$CUR_ENV" "$CUR_COMPOSE"; ls -1dt "$REL_ROOT"/* | head
 ```
 
-**Esperado:** o SHA informado no relatório da sprint.
-**Se falhar** (não é fast-forward): não force. Volte ao SHA anotado (`git switch --detach $(cat ~/ael_sha_anterior.txt)`) e avalie a divergência.
+**Pare se:**
 
-## 4. Migrações do banco
+- os três containers não tiverem o **mesmo** `projeto`;
+- qualquer rótulo estiver vazio (o container não foi criado pelo `docker compose` v2);
+- `CUR_COMPOSE` tiver mais de um arquivo, separados por vírgula: avalie antes de continuar;
+- `CUR_ENV` não existir.
 
-As duas são idempotentes, não apagam dados e funcionam com a versão atual da API. Por isso rodam **antes** da troca do código.
-
-```bash
-cd /opt/ael/Ael-talent
-DBX='docker exec -i ael_db_prod sh -c "MYSQL_PWD=\"\$MYSQL_ROOT_PASSWORD\" mariadb --default-character-set=utf8mb4 -uroot \"\$MYSQL_DATABASE\""'
-
-# Pré-requisito: 004 e 005 já aplicadas (esperado: 2 e 1)
-eval "$DBX" <<'SQL'
-SELECT COUNT(*) AS colunas_004 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'user' AND COLUMN_NAME IN ('is_active','credentials_changed_at');
-SELECT COUNT(*) AS indice_005 FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND INDEX_NAME = 'idx_candidate_email1_unique';
-SQL
-
-eval "$DBX" < scripts/006_admin_session_revocation.sql      # OBRIGATÓRIA
-eval "$DBX" < scripts/007_extra_fields_multivalor.sql       # recomendada
-
-eval "$DBX" <<'SQL'
-SHOW TABLES LIKE 'ael_admin_session_revocation';
-SELECT field_name, extra_field_type FROM extra_field_settings WHERE data_item_type = 100 AND field_name IN ('Area de Interesse','CNH');
-SQL
-```
-
-**Esperado:** a tabela `ael_admin_session_revocation` existe, e os dois campos aparecem com `extra_field_type = 1`.
-**Se falhar:**
-- Pré-requisito diferente de `2` e `1`: pare. A 004 é idempotente e pode ser aplicada. A 005 falha se houver e-mails duplicados, que precisam ser resolvidos antes.
-- Sem a 006, o painel do RH responde 503 depois da etapa 6. O portal do candidato não é afetado.
-
-## 5. Build do frontend e da imagem
-
-O `dist` precisa ser gerado **antes** da imagem, que o copia.
+Anote `WEB_SRC`. Esse diretório nunca pode ser apagado nem movido.
 
 ```bash
-cd /opt/ael/Ael-talent/frontend && npm ci && npm run build && cd ..
-docker compose -f docker-compose.prod.yml build api
-```
-
-**Esperado:** as duas etapas terminam sem erro. A imagem agora usa Node 22.
-**Se falhar:** nada mudou em produção. Volte o código (`git switch --detach $(cat ~/ael_sha_anterior.txt)`) e investigue.
-
-## 6. Trocar a API
-
-```bash
-cd /opt/ael/Ael-talent
-docker compose -f docker-compose.prod.yml up -d --no-deps api
-for i in $(seq 1 30); do curl -fsS http://127.0.0.1:3001/api/health && break; sleep 2; done; echo
-docker ps --filter name=ael_api_prod --format '{{.Status}}'
-docker logs --since 5m ael_api_prod 2>&1 | grep -iE 'CRÍTICO|error' | head
-```
-
-Se o `root` do Nginx (etapa 1) não for este repositório, copie o `dist` novo: `sudo rsync -a --delete frontend/dist/ <root do Nginx>/`.
-
-**Esperado:** health `"status":"ok"`, container `healthy`, sem linhas `CRÍTICO`.
-**Se falhar:** faça o rollback (seção 8).
-
-## 7. Verificação final (navegador, aba anônima)
-
-1. O portal abre, lista vagas e o detalhe da vaga abre.
-2. No painel do RH: login, editar uma vaga publicada, salvar e conferir a mudança no portal.
-3. Logout, novo login com outro perfil (recrutador e Super Admin), sem tela branca.
-4. No Banco de Talentos: a foto de um candidato aparece, e o currículo abre.
-5. No portal do candidato: login, marcar mais de uma área e CNH, salvar, recarregar a página e conferir.
-6. Teste da revogação: faça login no painel, copie o token (`localStorage.ael_admin_token` no console), faça logout e rode `curl -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer <token>" http://127.0.0.1:3001/api/admin/stats`. **Esperado: `401`**, inclusive depois de `docker restart ael_api_prod`.
-
-## 8. Rollback da aplicação
-
-Use quando a etapa 6 ou 7 falhar. **O banco não precisa voltar**: a 006 só cria uma tabela nova, e a 007 só troca o tipo de dois campos na tela do OpenCATS. A versão anterior funciona com as duas.
-
-```bash
-cd /opt/ael/Ael-talent
-B=$(cat ~/ael_backup_dir.txt)
-git switch --detach "$(cat ~/ael_sha_anterior.txt)"
-mv frontend/dist "frontend/dist.falho.$(date +%s)" && sudo tar -xzf "$B/frontend_dist.tar.gz" -C frontend/
-ls frontend/dist/index.html
-docker tag ael-talent-api:rollback ael-talent-api:1.0.0
-docker compose -f docker-compose.prod.yml up -d --no-deps --no-build api
+# Volumes e diretório de upload da API
+docker inspect -f '{{range .Mounts}}{{.Type}} {{.Name}} {{.Source}} -> {{.Destination}}{{println}}{{end}}' ael_api_prod ael_web_prod
+docker exec ael_api_prod printenv NODE_ENV APP_URL UPLOAD_PATH
+docker exec ael_api_prod sh -c 'ls -ld /app/opencats/upload; test -w /app/opencats/upload && echo UPLOAD_GRAVAVEL; echo "arquivos no volume: $(ls -1 /app/opencats/upload | wc -l)"; echo "fora do volume: $(ls -1 /opencats/upload 2>/dev/null | wc -l)"' | tee "$LOGDIR/01-uploads.txt"
 curl -fsS http://127.0.0.1:3001/api/health; echo
+# Onde o Nginx serve o frontend e o limite de corpo
+sudo nginx -T 2>/dev/null | grep -nE '^\s*(server_name|root|client_max_body_size|location|proxy_pass)\s' | tee "$LOGDIR/01-nginx.txt"
+df -h /opt/ael /var/lib/docker
+node -v; npm -v
 ```
 
-O `dist` com falha fica guardado como `frontend/dist.falho.<data>` (nada é apagado). Se o Nginx servir o `dist` de outro caminho, extraia o arquivo no diretório-pai desse caminho.
-
-Se você reaplicou alterações locais do compose (etapa 1), restaure-as também (`git stash pop` ou o patch salvo).
-
-**Opcional:** desfazer a 007 (volta a lista suspensa no OpenCATS, sem perda de dados):
+| Verificação | Esperado | Se não for |
+|---|---|---|
+| Mount da API | `volume ael_uploads_data ... -> /app/opencats/upload` | **Pare.** Os uploads não estão no volume. |
+| `printenv` | `production`, `https://...` e `/app/opencats/upload` | **Pare.** Revise o `.env.production`. |
+| `UPLOAD_GRAVAVEL` | aparece | **Pare.** O volume pertence a outro UID; a API roda como `node` (UID 1000). Corrija com `docker run --rm -v ael_uploads_data:/d alpine chown -R 1000:1000 /d` **somente** depois do backup e de avaliar o acesso de leitura do OpenCATS (www-data). |
+| `fora do volume` | `0` | Antes da etapa 6, copie os arquivos: `docker exec ael_api_prod sh -c 'cp -an /opencats/upload/. /app/opencats/upload/'`. |
+| `health` | `"status":"ok"`, `"db":"connected"` | **Pare.** |
+| `root` do Nginx | um caminho de `dist` | Anote em `DIST_ROOT` (abaixo). Se `location /` tiver `proxy_pass`, o frontend vem da própria imagem da API: use `DIST_ROOT=` vazio e pule a etapa 7. |
+| `client_max_body_size` | `12M` ou mais | Com `10M`, uma foto e um currículo perto de 5 MB cada, aceitos pela API, recebem **413** no Nginx. Avalie aumentar para `12M` (é decisão sua; não faz parte deste procedimento). |
+| `df` | 2 GB ou mais livres | Libere espaço. |
+| `node -v` | v20 ou superior | Use o build em container da etapa 5. |
 
 ```bash
-eval "$DBX" <<'SQL'
-UPDATE extra_field_settings SET extra_field_type = 5 WHERE data_item_type = 100 AND field_name IN ('Area de Interesse','CNH') AND extra_field_type = 1;
+DIST_ROOT=<valor de root do Nginx, ex.: /var/www/ael-talent/frontend/dist>
+readlink -f "$DIST_ROOT"   # se cair dentro de $CUR, veja a nota da etapa 7
+```
+
+**Migrações** (somente leitura):
+
+```bash
+DBX='docker exec -i ael_db_prod sh -c "MYSQL_PWD=\"\$MYSQL_ROOT_PASSWORD\" mariadb --default-character-set=utf8mb4 -uroot \"\$MYSQL_DATABASE\""'
+eval "$DBX" <<'SQL' | tee "$LOGDIR/01-migracoes.txt"
+SELECT COUNT(*) AS m004 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'user' AND COLUMN_NAME IN ('is_active','credentials_changed_at');
+SELECT COUNT(*) AS m005 FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND INDEX_NAME = 'idx_candidate_email1_unique';
+SELECT COUNT(*) AS m006 FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'ael_admin_session_revocation';
+SELECT field_name, extra_field_type AS m007 FROM extra_field_settings WHERE data_item_type = 100 AND field_name IN ('Area de Interesse','CNH');
 SQL
 ```
 
-**Restaurar o banco é o último recurso:** descarta tudo o que foi gravado depois do backup. Veja `docs/BACKUP-RESTAURACAO.md`, que cobre `scripts/restore-production.sh <dir> --yes --stop-app`.
+**Vagas ocultas pelo administrador** (somente leitura). Esta versão respeita a ocultação do
+OpenCATS (`is_admin_hidden`) também em vagas `Active-Share`, que antes continuavam no portal:
+
+```bash
+eval "$DBX" <<'SQL' | tee "$LOGDIR/01-vagas-ocultas.txt"
+SELECT joborder_id, title, status FROM joborder WHERE status = 'Active-Share' AND COALESCE(is_admin_hidden, 0) = 1;
+SQL
+```
+
+As vagas listadas **saem do portal** depois da troca da API. Se alguma deve continuar visível,
+reexiba-a no OpenCATS (é uma decisão sua; o painel do portal recusa publicar vaga oculta).
+
+Esperado nas migrações: `m004=2`, `m005=1`, `m006=1` e `m007=1` nas duas linhas. Como a 417da0e já roda,
+as 006 e 007 provavelmente já foram aplicadas. Anote o resultado para a etapa 4.
+
+## 2. Preparar a release nova (não afeta produção)
+
+```bash
+TMP=$(mktemp -d)
+curl -fsSL -o "$TMP/ael.tar.gz" "https://github.com/DiranJr/Ael-talent/archive/$NEW_SHA.tar.gz"
+tar -tzf "$TMP/ael.tar.gz" | head -1          # esperado: Ael-talent-<NEW_SHA>/
+sudo mkdir "$NEW"                              # falha se já existir: não sobrescreva
+sudo tar -xzf "$TMP/ael.tar.gz" -C "$NEW" --strip-components=1
+echo "$NEW_SHA" | sudo tee "$NEW/REVISION" >/dev/null
+sudo install -m 600 "$CUR_ENV" "$NEW/.env.production"
+sudo cmp "$CUR_ENV" "$NEW/.env.production" && echo ENV_IDENTICO
+ls "$NEW"/docker-compose.prod.yml "$NEW"/docker/Dockerfile.api "$NEW"/scripts/backup-production.sh
+grep -c talentPoolRegistrationUpload "$NEW/frontend/server/upload.js"   # marca do hotfix de upload: >= 1
+grep -c installAsyncErrorHandling "$NEW/frontend/server/index.js"       # marca da auditoria: >= 1
+```
+
+O repositório é público, então o `curl` não precisa de token. Sem saída para a internet na VPS,
+baixe o tarball numa estação e copie-o com `scp`.
+
+**Validar o compose da release com o mesmo projeto e o mesmo env:**
+
+```bash
+C="sudo docker compose -p $PROJ --env-file $NEW/.env.production -f $NEW/docker-compose.prod.yml"
+APP_URL=$(sudo sed -n 's/^APP_URL=//p' "$NEW/.env.production" | tr -d '"'); echo "APP_URL=$APP_URL"   # usado nas etapas 7 e 8
+$C config -q && echo COMPOSE_OK
+$C config | grep -nE 'container_name|APP_URL|UPLOAD_PATH|NODE_ENV|name: ael_' | tee "$LOGDIR/02-compose.txt"
+diff -u "$CUR_COMPOSE" "$NEW/docker-compose.prod.yml" | tee "$LOGDIR/02-compose.diff"
+```
+
+**Pare se:**
+
+- não aparecer `COMPOSE_OK`;
+- surgir algum aviso `variable is not set`;
+- `APP_URL` não começar com `https://`;
+- `UPLOAD_PATH` for diferente de `/app/opencats/upload`;
+- os nomes dos volumes forem diferentes de `ael_mariadb_data`, `ael_uploads_data` e
+  `ael_attachments_data`;
+- o `diff` mostrar uma alteração local do compose antigo que você precisa manter.
+  Nesse caso, reaplique-a no compose da release antes de seguir.
+
+No `diff`, o esperado para esta versão são só três mudanças no serviço `api`: o volume
+`attachments_data:/app/opencats/attachments:ro`, a variável `ATTACHMENTS_PATH` e o comentário "Node.js 22".
+
+## 3. Backup completo (não afeta produção)
+
+Use o script da release nova, mas com `APP_DIR` apontando para a instalação **atual**,
+para que o backup leve o `.env.production` e o compose que estão em uso.
+
+```bash
+sudo APP_DIR="$CUR" COMPOSE_FILE="$CUR_COMPOSE" ENV_FILE="$CUR_ENV" \
+     OPENCATS_CONFIG="$WEB_SRC/config.php" FRONTEND_DIST_DIR="${DIST_ROOT:-$CUR/frontend/dist}" \
+     BACKUP_LABEL="pre-deploy-$SHA7" SAVE_API_IMAGE=1 \
+     bash "$NEW/scripts/backup-production.sh" | tee "$LOGDIR/03-backup.txt"
+B=$(ls -1dt /opt/ael/backups/ael_backup_*_pre-deploy-"$SHA7" | head -1); echo "$B" | tee "$LOGDIR/03-backup-dir.txt"
+sudo bash "$NEW/scripts/backup-production.sh" --verify "$B"
+sudo grep -E '^(git_sha|config_env_files|frontend_dist|volume_|api_image_id|api_unmounted|warnings)' "$B/manifest.txt"
+docker tag "$CUR_IMG_ID" "ael-talent-api:rollback-${PREV_SHA:0:7}"
+```
+
+**Esperado:**
+
+- as duas execuções terminam com código 0;
+- `$B/BACKUP_COMPLETED` existe;
+- `volume_uploads_status=OK` e `volume_attachments_status=OK`;
+- `config_env_files` lista o `.env.production`.
+
+Sem `.git` na instalação, o manifest registra `git_sha=desconhecido` e conta um aviso.
+Isso é esperado.
+
+**Pare se:** o diretório terminar em `.FAILED`. O motivo está em `backup.log`, dentro dele.
+
+Copie `$B` para fora da VPS antes de seguir. É o backup off-site.
+
+## 4. Migrações, somente se faltarem (não afeta produção)
+
+Este hotfix não traz migração nova. Aplique só o que a etapa 1 mostrou como ausente.
+As duas migrações são idempotentes e funcionam com a 417da0e.
+
+```bash
+# somente se m006 = 0 (obrigatória: sem ela o painel do RH responde 503)
+eval "$DBX" < "$NEW/scripts/006_admin_session_revocation.sql"
+# somente se m007 != 1 em alguma linha (recomendada)
+eval "$DBX" < "$NEW/scripts/007_extra_fields_multivalor.sql"
+```
+
+Repita a consulta da etapa 1. **Pare se:** `m004` for diferente de 2 ou `m005` for
+diferente de 1. Nesse caso, avalie a situação, porque a 005 falha quando há e-mails
+duplicados.
+
+## 5. Build do frontend e da imagem (não afeta produção)
+
+O `dist` precisa existir **antes** do build da imagem, porque o `Dockerfile.api`
+copia `frontend/dist`. Numa release nova não existe `dist` antigo: se o build do
+frontend falhar, o build da imagem falha também, em vez de empacotar um `dist` velho.
+
+```bash
+# Build num container descartável: os scripts das dependências não rodam como root no host
+sudo docker run --rm -v "$NEW/frontend:/w" -w /w node:22-alpine sh -c 'npm ci --no-audit --no-fund && npm run build'
+test -f "$NEW/frontend/dist/index.html" && echo DIST_OK
+
+cd "$NEW"
+sudo docker build -f docker/Dockerfile.api -t "ael-talent-api:$SHA7" . | tee "$LOGDIR/05-build.txt"
+docker image inspect -f '{{json .Config.Healthcheck}} user={{.Config.User}}' "ael-talent-api:$SHA7"
+docker run --rm --network none --entrypoint grep "ael-talent-api:$SHA7" -c talentPoolRegistrationUpload /app/server/upload.js
+```
+
+**Esperado:**
+
+- aparece `DIST_OK`;
+- o build termina sem erro;
+- o healthcheck da imagem é `wget -qO- http://127.0.0.1:3001/api/health`, com `user=node`;
+- o `grep` retorna 1 ou mais.
+
+**Se falhar:** nada mudou em produção. Investigue; a release pode ser apagada.
+
+## 6. Trocar só a API (cerca de 20 s)
+
+```bash
+docker exec ael_api_prod sh -c 'ls -1 /app/opencats/upload | wc -l' | tee "$LOGDIR/06-uploads-antes.txt"
+docker tag "ael-talent-api:$SHA7" ael-talent-api:1.0.0       # a tag fixa usada pelo compose
+cd "$NEW"
+sudo docker compose -p "$PROJ" --env-file "$NEW/.env.production" -f "$NEW/docker-compose.prod.yml" up -d --no-deps --no-build --force-recreate api
+for i in $(seq 1 30); do curl -fsS http://127.0.0.1:3001/api/health && break; sleep 2; done; echo
+sleep 25; docker inspect -f '{{.State.Health.Status}} {{.Image}} {{index .Config.Labels "com.docker.compose.project"}} {{index .Config.Labels "com.docker.compose.project.working_dir"}}' ael_api_prod
+docker inspect -f '{{range .Mounts}}{{.Name}} -> {{.Destination}}{{println}}{{end}}' ael_api_prod
+docker exec ael_api_prod sh -c 'printenv APP_URL UPLOAD_PATH ATTACHMENTS_PATH; test -w /app/opencats/upload && echo UPLOAD_GRAVAVEL; ls -1 /app/opencats/upload | wc -l'
+# Anexos do OpenCATS: leitura sim, gravação não (montagem :ro)
+docker exec ael_api_prod sh -c 'test -r /app/opencats/attachments && echo ANEXOS_LEGIVEIS; touch /app/opencats/attachments/.t 2>/dev/null && echo ERRO_GRAVAVEL || echo ANEXOS_SOMENTE_LEITURA'
+docker logs --since 5m ael_api_prod 2>&1 | grep -iE 'CRÍTICO|error' | head
+docker ps --filter name=ael_ --format '{{.Names}}\t{{.Status}}'
+```
+
+**Esperado:**
+
+- health `"status":"ok"` e container `healthy`;
+- a imagem é o ID de `ael-talent-api:$SHA7`, o projeto é o mesmo `$PROJ` e
+  `working_dir=$NEW`;
+- os mounts `ael_uploads_data -> /app/opencats/upload` e `ael_attachments_data -> /app/opencats/attachments`;
+- a contagem de arquivos é igual à de antes;
+- nenhuma linha `CRÍTICO`;
+- `ael_db_prod` e `ael_web_prod` com o mesmo uptime de antes, ou seja, não foram
+  recriados.
+
+**Se falhar** (inclusive *"container name already in use"*, que indica outro nome de
+projeto): vá para a etapa 9.
+
+## 7. Atualizar o `dist` servido pelo Nginx
+
+Pule esta etapa se `DIST_ROOT` estiver vazio, ou seja, se o Nginx fizer proxy de `/`
+para a API.
+
+O backup da etapa 3 já guardou o `dist` atual (`frontend_dist.tar.gz`). Copie os assets
+primeiro e o `index.html` por último, sem `--delete`. Assim, quem está com a página
+aberta continua achando os chunks antigos.
+
+```bash
+sudo rsync -a --exclude index.html "$NEW/frontend/dist/" "$DIST_ROOT/"
+sudo rsync -a "$NEW/frontend/dist/index.html" "$DIST_ROOT/index.html"
+curl -fsS "$APP_URL/" | grep -oE 'assets/index-[A-Za-z0-9_-]+\.js' | head -1 | xargs -I{} test -f "$DIST_ROOT/{}" && echo DIST_PUBLICADO
+```
+
+Se `DIST_ROOT` ficar **dentro** de uma release ou da instalação antiga, o rsync altera
+aquele diretório. Funciona, mas a release antiga deixa de ser imutável; o rollback do
+`dist` passa a vir do `frontend_dist.tar.gz` do backup. Quando quiser, você pode mudar
+de uma vez o `root` do Nginx para um caminho estável, por exemplo um link
+`/opt/ael/current -> releases/<release>` e `root /opt/ael/current/frontend/dist;`.
+Essa mudança é sua e não faz parte deste procedimento.
+
+## 8. Verificação final
+
+**1. Teste do hotfix pelo Nginx, sem gravar nada no banco.** Duas fotos na mesma
+requisição são recusadas pelo multer antes de qualquer acesso ao banco, e o upload
+parcial é apagado:
+
+```bash
+printf '\xff\xd8\xff\xe0' > /tmp/a6.jpg; head -c 2048 /dev/zero >> /tmp/a6.jpg
+curl -sS -w '\nHTTP %{http_code}\n' -H "Origin: $APP_URL" \
+  -F first_name=Smoke -F last_name=Teste -F "email=smoke-$(date +%s)@teste.invalid" -F phone=11999990000 \
+  -F city=Teste -F state=PA -F consent_lgpd=true \
+  -F "photo=@/tmp/a6.jpg;type=image/jpeg" -F "photo=@/tmp/a6.jpg;type=image/jpeg" \
+  "$APP_URL/api/talent-pool/register"
+rm -f /tmp/a6.jpg
+docker exec ael_api_prod sh -c 'ls -1 /app/opencats/upload | wc -l'   # igual à contagem anterior
+```
+
+A resposta esperada é `HTTP 400` com *"Envie no máximo uma foto e um currículo..."*.
+A versão antiga respondia *"Envie apenas um arquivo por vez."*.
+
+**2. No navegador, em aba anônima:**
+
+- o portal abre, lista as vagas e o detalhe da vaga abre;
+- no Banco de Talentos, o formulário de cadastro abre e mostra os campos de foto e de
+  currículo. O cadastro completo com foto e currículo grava dados no banco de
+  produção: faça-o só se quiser, com dados fictícios, e remova o registro pelo painel
+  do RH depois;
+- no painel do RH: login, abrir um candidato recente, a foto aparece e o currículo
+  abre (o botão abre o currículo, não a foto); abrir um candidato com anexo enviado pelo
+  OpenCATS e baixar o anexo; o histórico do candidato aparece; logout sem tela branca;
+- no portal do candidato: login e logout. Em "Primeiro acesso?" aparece só o campo de
+  e-mail e o botão "Enviar Código de Acesso". Não envie, para não gerar e-mail real.
+
+**3. Registro do deploy:**
+
+```bash
+echo "$(date -Is) $NEW_SHA $NEW backup=$B" | sudo tee -a "$REL_ROOT/DEPLOYS.log"
+```
+
+Mantenha `$CUR`, `WEB_SRC`, `$B` e a imagem `ael-talent-api:rollback-417da0e` por pelo
+menos 7 dias.
+
+## 9. Rollback para a release anterior
+
+Use quando a etapa 6, 7 ou 8 falhar. **O banco não precisa voltar:** esta versão não
+tem migração, e a 006/007 são compatíveis com a 417da0e. O compose da instalação atual
+(`$CUR_COMPOSE`) não tem a montagem de anexos, então o rollback a remove junto.
+
+```bash
+docker tag "ael-talent-api:rollback-${PREV_SHA:0:7}" ael-talent-api:1.0.0
+cd "$CUR"
+sudo docker compose -p "$PROJ" --env-file "$CUR_ENV" -f "$CUR_COMPOSE" up -d --no-deps --no-build --force-recreate api
+for i in $(seq 1 30); do curl -fsS http://127.0.0.1:3001/api/health && break; sleep 2; done; echo
+docker inspect -f '{{.Image}} {{index .Config.Labels "com.docker.compose.project.working_dir"}}' ael_api_prod   # esperado: $CUR_IMG_ID e $CUR
+```
+
+**`dist`, se a etapa 7 já tiver rodado:**
+
+```bash
+T=$(mktemp -d); sudo tar -xzf "$B/frontend_dist.tar.gz" -C "$T"
+sudo rsync -a "$T/$(basename "$DIST_ROOT")/" "$DIST_ROOT/"   # sem --delete: os chunks novos ficam, sem efeito
+```
+
+Se `ael-talent-api:rollback-417da0e` tiver sumido, carregue a imagem do backup:
+`gunzip -c "$B/api_image.tar.gz" | docker load` e depois
+`docker tag "$CUR_IMG_ID" ael-talent-api:1.0.0`.
+
+**Restaurar o banco é o último recurso**, porque descarta tudo o que foi gravado
+depois do backup:
+
+```bash
+sudo APP_DIR="$CUR" ENV_FILE="$CUR_ENV" COMPOSE_FILE="$CUR_COMPOSE" OPENCATS_CONFIG="$WEB_SRC/config.php" \
+     bash "$NEW/scripts/restore-production.sh" "$B"          # só mostra o plano
+# depois, com --yes --stop-app (ver docs/BACKUP-RESTAURACAO.md)
+```
+
+Passe essas variáveis para que o backup *pre-restore*, que o restore faz
+automaticamente, leve o `.env.production` e o compose em uso.
+
+## Observações
+
+- **Anexos do OpenCATS que não abrem pelo painel.** Se os arquivos do volume de anexos
+  só puderem ser lidos pelo dono (`www-data`, modo 600), a API, que roda como `node`,
+  responde 404 ao baixar. A API continua no ar. O anexo continua abrindo pelo OpenCATS.
+- **Variáveis não repassadas pelo compose.** `SMTP_SECURE`, `SMTP_FROM_NAME`,
+  `SMTP_REPLY_TO` e `TZ` estão no `.env.production.example`, mas o compose não as repassa
+  à API. Valem os valores padrão, como já acontece hoje. Repassá-las é uma mudança futura,
+  que precisa ser conferida com o SMTP em uso.
