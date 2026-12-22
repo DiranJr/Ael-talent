@@ -36,6 +36,33 @@ const ALLOWED_MIME = new Set([
 const ALLOWED_EXT = new Set(['.pdf', '.doc', '.docx', '.jpg', '.jpeg', '.png', '.webp'])
 const MAX_FILE_SIZE = 5 * 1024 * 1024 // 5 MB
 
+// Tipos aceitos por campo: currículo só documento, foto só imagem
+const FIELD_RULES = {
+  resume: {
+    ext: new Set(['.pdf', '.doc', '.docx']),
+    mime: new Set([
+      'application/pdf',
+      'application/msword',
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    ]),
+    error: 'O currículo deve ser um arquivo PDF, DOC ou DOCX.',
+  },
+  photo: {
+    ext: new Set(['.jpg', '.jpeg', '.png', '.webp']),
+    mime: new Set(['image/jpeg', 'image/png', 'image/webp']),
+    error: 'A foto deve ser uma imagem JPG, PNG ou WEBP.',
+  },
+}
+
+/** Erro de validação do upload: resposta 400 com a mensagem ao usuário (também em produção) */
+function uploadValidationError(message) {
+  const err = new Error(message)
+  err.code = 'INVALID_UPLOAD'
+  err.status = 400
+  err.expose = true
+  return err
+}
+
 const storage = diskStorage({
   destination: (req, file, cb) => {
     cb(null, UPLOAD_DIR)
@@ -63,14 +90,19 @@ function fileFilter(req, file, cb) {
   if (originalName.includes('..') || originalName.includes('/') || originalName.includes('\\')) {
     const cleanBase = path.basename(originalName)
     if (!cleanBase || cleanBase.includes('..')) {
-      return cb(new Error('Nome de arquivo inválido ou tentativa de path traversal detectada.'))
+      return cb(uploadValidationError('Nome de arquivo inválido ou tentativa de path traversal detectada.'))
     }
+  }
+
+  const rule = FIELD_RULES[file.fieldname]
+  if (rule && !(rule.mime.has(file.mimetype) && rule.ext.has(ext))) {
+    return cb(uploadValidationError(rule.error))
   }
 
   if (ALLOWED_MIME.has(file.mimetype) && ALLOWED_EXT.has(ext)) {
     cb(null, true)
   } else {
-    cb(new Error('Formato não suportado. Envie currículos em PDF/DOCX ou fotos em JPG/PNG/WEBP.'))
+    cb(uploadValidationError('Formato não suportado. Envie currículos em PDF/DOC/DOCX ou fotos em JPG/PNG/WEBP.'))
   }
 }
 
@@ -209,17 +241,30 @@ export async function validateUploadedFile(filePath, originalName = '') {
   }
 }
 
-export const upload = multer({
+const BASE_LIMITS = {
+  fileSize: MAX_FILE_SIZE,
+  // Os formulários usam menos de 40 campos; o maior é o JSON de experiências
+  fields: 100,
+  fieldSize: 256 * 1024,
+}
+
+/** Rotas de arquivo único (/api/apply, /talent-pool/photo, /talent-pool/resume): 1 arquivo */
+export const upload = multer({ storage, fileFilter, limits: { ...BASE_LIMITS, files: 1 } })
+
+/**
+ * Cadastro/candidatura pelo Banco de Talentos (/talent-pool/register): o formulário envia
+ * foto e currículo na mesma requisição. Até 2 arquivos, no máximo 1 por campo; campo
+ * repetido ou desconhecido é recusado pelo multer (LIMIT_UNEXPECTED_FILE) e os arquivos
+ * já gravados daquela requisição são removidos por ele.
+ */
+export const talentPoolRegistrationUpload = multer({
   storage,
   fileFilter,
-  limits: {
-    fileSize: MAX_FILE_SIZE,
-    files: 1,
-    // Os formulários usam menos de 40 campos; o maior é o JSON de experiências
-    fields: 100,
-    fieldSize: 256 * 1024,
-  },
-})
+  limits: { ...BASE_LIMITS, files: 2 },
+}).fields([
+  { name: 'resume', maxCount: 1 },
+  { name: 'photo', maxCount: 1 },
+])
 
 /**
  * Remove do disco os arquivos de upload que não ficaram registrados no banco.

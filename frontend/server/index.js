@@ -316,7 +316,7 @@ app.get('*', (req, res) => {
 // ─── Middleware Centralizado de Tratamento de Erros ─────────────
 const MULTER_ERROR_MESSAGES = {
   LIMIT_FILE_SIZE: 'O arquivo excede o limite máximo permitido de 5MB.',
-  LIMIT_UNEXPECTED_FILE: 'Campo de arquivo inesperado no envio.',
+  LIMIT_UNEXPECTED_FILE: 'Campo de arquivo inesperado ou repetido no envio.',
   LIMIT_FILE_COUNT: 'Envie apenas um arquivo por vez.',
   LIMIT_FIELD_VALUE: 'Um dos campos do formulário excede o tamanho permitido.',
   LIMIT_FIELD_COUNT: 'O formulário enviado tem campos demais.',
@@ -326,7 +326,19 @@ app.use((err, req, res, _next) => {
   // Erros de upload (Multer) são erro do cliente (400), não falha interna (500)
   if (err.name === 'MulterError') {
     logger.warn(`Upload rejeitado: ${err.code}`, { requestId: req.id, route: req.originalUrl, method: req.method })
-    return sendError(res, MULTER_ERROR_MESSAGES[err.code] || 'Falha no upload do arquivo.', 400)
+    // O cadastro do Banco de Talentos aceita foto + currículo juntos: a mensagem diz o limite real
+    const isRegistration = req.originalUrl.split('?')[0] === '/api/talent-pool/register'
+    const message =
+      isRegistration && (err.code === 'LIMIT_FILE_COUNT' || err.code === 'LIMIT_UNEXPECTED_FILE')
+        ? 'Envie no máximo uma foto e um currículo. Arquivo repetido ou em campo inesperado não é aceito.'
+        : MULTER_ERROR_MESSAGES[err.code] || 'Falha no upload do arquivo.'
+    return sendError(res, message, 400)
+  }
+
+  // Arquivo recusado pela validação do upload (tipo/nome): erro do cliente, com a mensagem ao usuário
+  if (err.code === 'INVALID_UPLOAD' && err.expose) {
+    logger.warn('Upload rejeitado: arquivo inválido', { requestId: req.id, route: req.originalUrl, method: req.method })
+    return sendError(res, err.message, 400)
   }
 
   // Origem rejeitada pela política de CORS é um bloqueio do cliente (403), não falha interna (500)
