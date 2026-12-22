@@ -240,10 +240,10 @@ export async function submitFormDataWithResilience(endpoint, formData, options =
       const apiMessage =
         errorData.error || errorData.message || (Array.isArray(errorData.errors) ? errorData.errors.join(', ') : '')
       if (apiMessage) {
-        throw new Error(apiMessage)
+        throw new ApiError(apiMessage, res.status)
       }
 
-      throw new Error(`Erro ${res.status} ao processar envio.`)
+      throw new ApiError(`Erro ${res.status} ao processar envio.`, res.status)
     }
 
     return await res.json()
@@ -414,16 +414,36 @@ async function requestAttachmentDownloadUrl(id, { asAdmin }) {
   return `${API_BASE}${downloadPath}?dl=${encodeURIComponent(data.download_token)}`
 }
 
+/**
+ * Abre o anexo em nova aba. O Safari (iPhone/iPad/Mac) bloqueia window.open chamado depois de
+ * um await, e o link de download só existe depois do pedido do token. Por isso a aba é aberta
+ * ainda no clique e só recebe o endereço quando o link fica pronto.
+ * Se o navegador bloquear a nova aba, o arquivo abre na própria aba.
+ */
+async function openAttachmentInNewTab(id, asAdmin) {
+  const tab = window.open('', '_blank')
+  try {
+    const url = await requestAttachmentDownloadUrl(id, { asAdmin })
+    if (tab && !tab.closed) {
+      tab.opener = null
+      tab.location.href = url
+    } else {
+      window.location.assign(url)
+    }
+  } catch (err) {
+    if (tab && !tab.closed) tab.close()
+    throw err
+  }
+}
+
 /** Abre o currículo/anexo de um candidato em nova aba (painel do RH) */
 export async function openAdminAttachment(id) {
-  const url = await requestAttachmentDownloadUrl(id, { asAdmin: true })
-  window.open(url, '_blank', 'noopener')
+  return openAttachmentInNewTab(id, true)
 }
 
 /** Abre o próprio currículo em nova aba (portal do candidato) */
 export async function openCandidateAttachment(id) {
-  const url = await requestAttachmentDownloadUrl(id, { asAdmin: false })
-  window.open(url, '_blank', 'noopener')
+  return openAttachmentInNewTab(id, false)
 }
 
 /** Alterar status do candidato no processo seletivo */
@@ -492,10 +512,16 @@ export async function registerTalentPool(formData) {
     extraHeaders['Authorization'] = `Bearer ${candToken}`
   }
 
-  return submitFormDataWithResilience('/talent-pool/register', formData, {
-    extraHeaders,
-    timeoutMs: 75000,
-  })
+  try {
+    return await submitFormDataWithResilience('/talent-pool/register', formData, {
+      extraHeaders,
+      timeoutMs: 75000,
+    })
+  } catch (err) {
+    // Sessão expirada ou revogada: encerra a sessão local para o candidato entrar de novo
+    if (err.status === 401 && candToken) clearCandidateAuth()
+    throw err
+  }
 }
 
 /** Listagem de candidatos do Banco de Talentos com filtros estruturados */
@@ -617,40 +643,52 @@ export async function candidateRequestDeletion() {
   })
 }
 
-/** Upload de foto de perfil do candidato */
-export async function uploadCandidatePhoto(file) {
+/**
+ * Envia um único arquivo da Área do Candidato (foto ou currículo).
+ * Trata respostas sem JSON (ex.: 413 do Nginx), limite de tentativas e sessão expirada.
+ */
+async function uploadCandidateFile(path, field, file, fallbackMessage) {
   const token = getCandidateToken()
   const formData = new FormData()
-  formData.append('photo', file)
-  const res = await fetch('/api/talent-pool/photo', {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${token}`,
-    },
-    body: formData,
-  })
-  const data = await res.json()
+  formData.append(field, file)
+  let res
+  try {
+    res = await fetch(`${API_BASE}${path}`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${token}` },
+      body: formData,
+    })
+  } catch {
+    throw new ApiError('Não foi possível conectar ao servidor. Verifique sua conexão e tente novamente.', 0)
+  }
+  const data = await res.json().catch(() => ({}))
   if (!res.ok) {
-    throw new Error(data.message || 'Erro ao enviar foto de perfil.')
+    if (res.status === 401) clearCandidateAuth()
+    if (res.status === 413) {
+      throw new ApiError('O arquivo enviado é muito grande. O limite é de 5MB.', 413)
+    }
+    if (res.status === 429) {
+      throw new ApiError('Muitas tentativas em pouco tempo. Aguarde alguns instantes e tente novamente.', 429)
+    }
+    throw new ApiError(data.message || data.error || fallbackMessage, res.status)
   }
   return data
 }
 
+/** Upload de foto de perfil do candidato */
+export async function uploadCandidatePhoto(file) {
+  return uploadCandidateFile('/talent-pool/photo', 'photo', file, 'Erro ao enviar foto de perfil.')
+}
+
 /** Upload/atualização do currículo do candidato */
 export async function uploadCandidateResume(file) {
-  const token = getCandidateToken()
-  const formData = new FormData()
-  formData.append('resume', file)
-  const res = await fetch('/api/talent-pool/resume', {
+  return uploadCandidateFile('/talent-pool/resume', 'resume', file, 'Erro ao enviar currículo.')
+}
+
+/** Primeiro acesso: solicita o código de 6 dígitos para criar a senha */
+export async function candidateFirstAccess(email) {
+  return apiFetch('/talent-pool/first-access', {
     method: 'POST',
-    headers: {
-      Authorization: `Bearer ${token}`,
-    },
-    body: formData,
+    body: JSON.stringify({ email }),
   })
-  const data = await res.json()
-  if (!res.ok) {
-    throw new Error(data.message || 'Erro ao enviar currículo.')
-  }
-  return data
 }

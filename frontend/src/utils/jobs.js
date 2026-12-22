@@ -21,11 +21,12 @@ const isTruthyFlag = (value) => value === true || Number(value) === 1
 /**
  * Indica se a vaga aparece no portal público. Usa `is_published` calculado pelo
  * servidor quando disponível; senão aplica a mesma regra do servidor:
- * Active-Share, ou Active com "public" marcado e sem ocultação pelo RH.
+ * sem ocultação administrativa do OpenCATS, e Active-Share ou Active com "public" marcado.
  */
 export function isJobPublished(job) {
   if (!job) return false
   if (job.is_published !== undefined && job.is_published !== null) return isTruthyFlag(job.is_published)
+  if (isTruthyFlag(job.is_admin_hidden)) return false
   if (job.status === 'Active-Share') return true
-  return job.status === 'Active' && isTruthyFlag(job.public) && !isTruthyFlag(job.is_admin_hidden)
+  return job.status === 'Active' && isTruthyFlag(job.public)
 }

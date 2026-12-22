@@ -248,7 +248,7 @@ export async function renderAdminUsers(params, appEl) {
 
             <div class="form-group" id="pwd-group">
               <label class="form-label" for="user-password" id="pwd-label">Senha de Acesso *</label>
-              <input id="user-password" type="password" class="form-control" placeholder="Mínimo 6 caracteres" minlength="6" />
+              <input id="user-password" type="password" class="form-control" placeholder="Mínimo 8 caracteres" minlength="8" />
               <div id="pwd-help" style="font-size: 0.75rem; color: var(--ael-muted); margin-top: 4px; display: none;">
                 Deixe em branco se não desejar alterar a senha atual.
               </div>

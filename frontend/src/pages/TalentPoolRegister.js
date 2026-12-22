@@ -27,6 +27,7 @@ import {
 import { showToast } from '../components/Toast.js'
 import { CNH_NONE, parseCnh, parseList, serializeList } from '../utils/categories.js'
 import { parseJobId } from '../utils/jobs.js'
+import { validateResumeFile } from '../utils/uploadValidation.js'
 
 const SUGGESTED_SKILLS = [
   'Excel Avançado',
@@ -65,6 +66,7 @@ export async function renderTalentPoolRegister(params, appEl) {
     parseJobId(new URLSearchParams(window.location.hash.split('?')[1] || '').get('job_id')) ||
     null
   let targetJob = null
+  let jobUnavailableOnLoad = false
   let interestAreas = []
   let loggedInCandidate = null
   const candidateToken = getCandidateToken()
@@ -72,7 +74,13 @@ export async function renderTalentPoolRegister(params, appEl) {
   try {
     const [filtersRes, jobRes, meRes] = await Promise.all([
       getFilters(),
-      jobId ? getJob(jobId).catch(() => null) : Promise.resolve(null),
+      jobId
+        ? getJob(jobId).catch((err) => {
+            // 404: a vaga foi encerrada ou removida; outros erros não indicam que ela não existe
+            if (err?.status === 404) jobUnavailableOnLoad = true
+            return null
+          })
+        : Promise.resolve(null),
       candidateToken ? candidateGetMe().catch(() => null) : Promise.resolve(null),
     ])
     interestAreas = filtersRes.interest_areas || []
@@ -284,6 +292,14 @@ export async function renderTalentPoolRegister(params, appEl) {
               </div>
             </div>
           `
+              : ''
+          }
+          ${
+            jobUnavailableOnLoad
+              ? `<div role="status" data-testid="job-closed-notice" style="background: #FFF4E5; color: #7A4B00; border-radius: var(--ael-radius-lg); padding: 1rem 1.25rem; margin-bottom: 1.5rem; font-size: 0.9375rem; line-height: 1.5;">
+              <strong>Esta vaga não está mais aceitando candidaturas.</strong><br>
+              Você ainda pode cadastrar seu perfil no Banco de Talentos para ser considerado em outras oportunidades. <a href="#/jobs" style="color: inherit; font-weight: 700;">Ver vagas abertas</a>
+            </div>`
               : ''
           }
 
@@ -983,6 +999,20 @@ export async function renderTalentPoolRegister(params, appEl) {
     }
   }
 
+  // Uma consulta por e-mail: blur, change e a validação da etapa reaproveitam a mesma resposta
+  // (a rota de consulta tem limite de requisições por IP)
+  const lookupCache = new Map()
+  function cachedLookup(email) {
+    if (!lookupCache.has(email)) {
+      const p = lookupCandidate(email).catch((err) => {
+        lookupCache.delete(email)
+        throw err
+      })
+      lookupCache.set(email, p)
+    }
+    return lookupCache.get(email)
+  }
+
   async function validateStep(step) {
     saveCurrentStepData()
     switch (step) {
@@ -1007,7 +1037,7 @@ export async function renderTalentPoolRegister(params, appEl) {
         // Validação se o e-mail já existe para candidato anônimo
         if (!formData.is_authenticated) {
           try {
-            const check = await lookupCandidate(formData.email.trim().toLowerCase())
+            const check = await cachedLookup(formData.email.trim().toLowerCase())
             if (check?.exists) {
               const emailFeedback = document.getElementById('tp-email-feedback')
               if (emailFeedback) {
@@ -1095,7 +1125,12 @@ export async function renderTalentPoolRegister(params, appEl) {
       case 5:
         return true
 
-      case 6:
+      case 6: {
+        const resumeError = validateResumeFile(formData.resume, formData.photo)
+        if (resumeError) {
+          showToast({ title: 'Currículo inválido', message: resumeError, type: 'error', duration: 7000 })
+          return false
+        }
         if (!formData.consent_lgpd) {
           showToast({
             title: 'Consentimento Obrigatório',
@@ -1105,6 +1140,7 @@ export async function renderTalentPoolRegister(params, appEl) {
           return false
         }
         return true
+      }
     }
     return true
   }
@@ -1130,7 +1166,7 @@ export async function renderTalentPoolRegister(params, appEl) {
       }
 
       try {
-        const check = await lookupCandidate(val)
+        const check = await cachedLookup(val)
         if (check?.exists) {
           if (emailFeedback) {
             emailFeedback.style.display = 'block'
@@ -1227,13 +1263,26 @@ export async function renderTalentPoolRegister(params, appEl) {
       })
     })
 
+    // Volta ao topo da nova etapa. Rolagem instantânea no quadro seguinte: uma rolagem suave
+    // ainda em andamento (html { scroll-behavior: smooth }) fazia o Firefox parar no fim da página
+    function scrollToStepTop() {
+      requestAnimationFrame(() => {
+        try {
+          window.scrollTo({ top: 0, behavior: 'instant' })
+        } catch {
+          // Navegadores antigos que não reconhecem 'instant'
+          window.scrollTo(0, 0)
+        }
+      })
+    }
+
     // Voltar
     document.getElementById('prev-step-btn')?.addEventListener('click', () => {
       saveCurrentStepData()
       if (currentStep > 1) {
         currentStep--
         render()
-        window.scrollTo({ top: 0, behavior: 'smooth' })
+        scrollToStepTop()
       }
     })
 
@@ -1247,7 +1296,7 @@ export async function renderTalentPoolRegister(params, appEl) {
           if (currentStep < totalSteps) {
             currentStep++
             render()
-            window.scrollTo({ top: 0, behavior: 'smooth' })
+            scrollToStepTop()
           }
         }
       } finally {
@@ -1358,7 +1407,7 @@ export async function renderTalentPoolRegister(params, appEl) {
             name: `${formData.first_name} ${formData.last_name}`,
           })
         }
-        renderSuccessScreen(formData.first_name, res.isNew, res.job_title)
+        renderSuccessScreen(formData.first_name, res.isNew, res.job_title, res.job_unavailable)
       } catch (err) {
         showToast({ title: 'Atenção', message: err.message, type: 'error', duration: 7000 })
         isSubmitting = false
@@ -1370,7 +1419,7 @@ export async function renderTalentPoolRegister(params, appEl) {
     })
   }
 
-  function renderSuccessScreen(name, isNew, jobTitle) {
+  function renderSuccessScreen(name, isNew, jobTitle, jobUnavailable = false) {
     appEl.innerHTML = `
       <div style="background: var(--ael-surface); min-height: calc(100vh - 80px); padding-block: 4rem 6rem; display: flex; align-items: center;">
         <div class="container" style="max-width: 620px; margin-inline: auto; text-align: center;">
@@ -1395,6 +1444,13 @@ export async function renderTalentPoolRegister(params, appEl) {
               }
               Nossa equipe de RH entrará em contato diretamente com você via WhatsApp ou Telefone.
             </p>
+            ${
+              jobUnavailable
+                ? `<div class="alert alert-warning" role="status" data-testid="job-unavailable-notice" style="margin-bottom: 2rem; padding: 1rem 1.25rem; border-radius: 12px; background: #FFF4E5; color: #7A4B00; text-align: left;">
+                    A vaga escolhida não está mais aceitando candidaturas, por isso a candidatura não foi registrada. Seu perfil continua no Banco de Talentos e pode ser considerado em outras oportunidades.
+                  </div>`
+                : ''
+            }
 
             <div style="display: flex; gap: 1rem; justify-content: center; flex-wrap: wrap;">
               <a href="#/candidato" class="btn btn-primary btn-lg">
