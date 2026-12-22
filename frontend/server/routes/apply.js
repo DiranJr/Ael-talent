@@ -50,10 +50,15 @@ async function handleApply(req, res, upload) {
     )
   }
 
-  const jobId = parseInt(joborder_id)
-  if (isNaN(jobId)) {
+  // Mesma validação de e-mail do cadastro do Banco de Talentos
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+    return sendError(res, 'E-mail inválido.', 400)
+  }
+
+  if (!/^\d{1,10}$/.test(String(joborder_id).trim())) {
     return sendError(res, 'ID da vaga inválido.', 400)
   }
+  const jobId = Number(String(joborder_id).trim())
 
   const db = await getDb()
 
@@ -76,6 +81,11 @@ async function handleApply(req, res, upload) {
   let candidateId = null
 
   try {
+    // READ COMMITTED só nesta transação: em REPEATABLE READ, as buscas/remoções sem resultado
+    // nos registros de um candidato novo (extra_field, attachment) travam o fim do índice
+    // (gap lock), e cadastros simultâneos entravam em deadlock (500). A unicidade do e-mail
+    // continua garantida pelo índice único idx_candidate_email1_unique.
+    await conn.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
     await conn.beginTransaction()
 
     const cleanEmail = email.trim().toLowerCase()
@@ -172,7 +182,7 @@ async function handleApply(req, res, upload) {
     // 6. Salva o currículo como attachment (só para cadastro novo: não substitui o de outra pessoa)
     let attachmentId = null
     if (resumeFile && !isExistingCandidate) {
-      attachmentId = await saveCandidateAttachment(conn, candidateId, resumeFile)
+      attachmentId = await saveCandidateAttachment(conn, candidateId, resumeFile, { isNewCandidate: true })
     }
 
     // 6.1 Registra evidência do consentimento LGPD (data + IP)

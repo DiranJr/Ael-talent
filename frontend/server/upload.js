@@ -36,6 +36,16 @@ const ALLOWED_MIME = new Set([
 const ALLOWED_EXT = new Set(['.pdf', '.doc', '.docx', '.jpg', '.jpeg', '.png', '.webp'])
 const MAX_FILE_SIZE = 5 * 1024 * 1024 // 5 MB
 
+const MIME_BY_EXT = {
+  '.pdf': 'application/pdf',
+  '.doc': 'application/msword',
+  '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.png': 'image/png',
+  '.webp': 'image/webp',
+}
+
 // Tipos aceitos por campo: currículo só documento, foto só imagem
 const FIELD_RULES = {
   resume: {
@@ -92,6 +102,12 @@ function fileFilter(req, file, cb) {
     if (!cleanBase || cleanBase.includes('..')) {
       return cb(uploadValidationError('Nome de arquivo inválido ou tentativa de path traversal detectada.'))
     }
+  }
+
+  // Alguns gerenciadores de arquivo do Android enviam documentos como application/octet-stream:
+  // vale a extensão (permitida) e a assinatura binária, conferida depois em validateUploadedFile
+  if ((!file.mimetype || file.mimetype === 'application/octet-stream') && MIME_BY_EXT[ext]) {
+    file.mimetype = MIME_BY_EXT[ext]
   }
 
   const rule = FIELD_RULES[file.fieldname]
@@ -241,6 +257,9 @@ export async function validateUploadedFile(filePath, originalName = '') {
   }
 }
 
+// Nomes de arquivo com acento chegam em UTF-8 (o padrão do multer é latin1 e corrompia "Currículo João.pdf")
+const BASE_OPTIONS = { storage, fileFilter, defParamCharset: 'utf8' }
+
 const BASE_LIMITS = {
   fileSize: MAX_FILE_SIZE,
   // Os formulários usam menos de 40 campos; o maior é o JSON de experiências
@@ -249,7 +268,7 @@ const BASE_LIMITS = {
 }
 
 /** Rotas de arquivo único (/api/apply, /talent-pool/photo, /talent-pool/resume): 1 arquivo */
-export const upload = multer({ storage, fileFilter, limits: { ...BASE_LIMITS, files: 1 } })
+export const upload = multer({ ...BASE_OPTIONS, limits: { ...BASE_LIMITS, files: 1 } })
 
 /**
  * Cadastro/candidatura pelo Banco de Talentos (/talent-pool/register): o formulário envia
@@ -258,8 +277,7 @@ export const upload = multer({ storage, fileFilter, limits: { ...BASE_LIMITS, fi
  * já gravados daquela requisição são removidos por ele.
  */
 export const talentPoolRegistrationUpload = multer({
-  storage,
-  fileFilter,
+  ...BASE_OPTIONS,
   limits: { ...BASE_LIMITS, files: 2 },
 }).fields([
   { name: 'resume', maxCount: 1 },
@@ -277,19 +295,40 @@ export const talentPoolRegistrationUpload = multer({
  *    file.replacedStoredFiles). Só depois do sucesso, para não perder o arquivo
  *    antigo se a transação for desfeita.
  */
+// Só arquivos com o nome gerado pelo portal (storage acima) são apagados: arquivos do OpenCATS ou
+// colocados pelo RH na mesma pasta (importação em massa) nunca são tocados por esta limpeza
+const PORTAL_FILE_NAME = /^(resume|photo)_\d+_[0-9a-f]{16}\.(pdf|docx?|jpe?g|png|webp)$/
+
 export function cleanupUploadsOnFinish(req, res, next) {
-  res.on('finish', () => {
+  let done = false
+  const cleanup = () => {
+    if (done) return
+    done = true
     const files = [req.file, ...(Array.isArray(req.files) ? req.files : Object.values(req.files || {}).flat())].filter(
       Boolean
     )
     const root = path.resolve(UPLOAD_DIR)
     const remove = (storedName) => {
-      const target = path.resolve(root, path.basename(String(storedName)))
+      const name = path.basename(String(storedName))
+      if (!PORTAL_FILE_NAME.test(name)) return
+      const target = path.resolve(root, name)
       if (target.startsWith(root + path.sep)) fs.promises.unlink(target).catch(() => {})
     }
     for (const file of files) {
       if (res.statusCode >= 400) remove(file.filename || file.path)
       else for (const old of file.replacedStoredFiles || []) remove(old)
+    }
+  }
+  res.on('finish', cleanup)
+  // Cliente desconectou antes da resposta (rede móvel, timeout do formulário): 'finish' não
+  // dispara. A limpeza roda quando a rota terminar e definir o status final da resposta.
+  res.on('close', () => {
+    if (res.writableFinished || done) return
+    const end = res.end
+    res.end = function endAfterClientLeft(...args) {
+      const result = end.apply(this, args)
+      cleanup()
+      return result
     }
   })
   next()

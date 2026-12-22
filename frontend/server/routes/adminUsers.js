@@ -156,7 +156,7 @@ router.put('/:id', async (req, res) => {
   const db = await getDb()
 
   try {
-    const [userRows] = await db.query('SELECT user_id, user_name FROM user WHERE user_id = ?', [userId])
+    const [userRows] = await db.query('SELECT user_id, user_name, access_level FROM user WHERE user_id = ?', [userId])
     if (userRows.length === 0) {
       return sendError(res, 'Usuário não encontrado.', 404)
     }
@@ -185,9 +185,11 @@ router.put('/:id', async (req, res) => {
       if (userId === req.adminUser?.user_id && resolveAccessLevel(access_level) < 900) {
         return sendError(res, 'Você não pode rebaixar seu próprio nível de Super Administrador.', 400)
       }
+      const newLevel = resolveAccessLevel(access_level)
       updates.push('access_level = ?')
-      params.push(resolveAccessLevel(access_level))
-      touchesCredentials = true
+      params.push(newLevel)
+      // O formulário sempre envia o nível: só uma mudança real de permissão encerra as sessões do usuário
+      if (Number(userRows[0]?.access_level) !== newLevel) touchesCredentials = true
     }
     if (password && password.trim()) {
       if (password.trim().length < 8) {

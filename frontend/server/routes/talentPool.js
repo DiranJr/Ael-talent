@@ -16,7 +16,14 @@ import {
 } from '../../src/utils/categories.js'
 import { candidateAuth, getCandidateSessionError } from '../auth/candidateAuth.js'
 import { dummyPasswordVerify, hashPassword, validatePasswordPolicy, verifyPassword } from '../auth/password.js'
-import { authLimiter, emailCooldownLimiter, passwordResetLimiter, registrationLimiter } from '../auth/rateLimit.js'
+import {
+  authLimiter,
+  candidateLoginLimiter,
+  emailCooldownLimiter,
+  passwordResetLimiter,
+  registrationLimiter,
+  resetCodeLimiter,
+} from '../auth/rateLimit.js'
 import { generateResetToken, hashResetToken, signCandidateToken, verifyCandidateToken } from '../auth/tokens.js'
 import { getDb } from '../db.js'
 import { sendFirstAccessEmail, sendPasswordResetEmail } from '../email/index.js'
@@ -25,6 +32,7 @@ import {
   formatCandidateProfile,
   formatWhatsAppUrl,
   getCandidateExtraFields,
+  isCandidateOwnAttachment,
   isJobPublished,
   photoUrl,
   STATUS_MAP,
@@ -33,6 +41,7 @@ import {
   saveCandidatePhoto,
   sendError,
   sendSuccess,
+  textFields,
 } from '../helpers.js'
 import { talentPoolRegistrationUpload, upload, validateUploadedFile } from '../upload.js'
 import { adminAuth } from './admin.js'
@@ -67,8 +76,31 @@ function readMultiValueField(value, label) {
   return { items }
 }
 
-// Helper: formata objeto completo do candidato para resposta
-async function getFormattedCandidate(db, candidateId) {
+// Campos extras que o próprio candidato preenche no portal (os demais são do RH/OpenCATS)
+const CANDIDATE_VISIBLE_EXTRA_FIELDS = new Set([
+  'Area de Interesse',
+  'Cargo Desejado',
+  'Disponibilidade para Viagens',
+  'CNH',
+  'Escolaridade',
+  'Curso',
+  'Instituicao de Ensino',
+  'Ano de Conclusao',
+  'Tempo de Experiencia',
+  'Ultimo Cargo',
+  'Formacao Academica',
+  'Historico Profissional',
+  'Consentimento LGPD',
+])
+
+/**
+ * Formata o perfil do candidato.
+ * - forStaff (painel do RH): perfil completo, com anexos e o histórico de atividades
+ *   (observações do RH e pedidos LGPD de exclusão).
+ * - candidato (padrão): só os próprios dados; sem campos extras internos, sem anexos
+ *   do RH, sem nome de arquivo em disco e sem o histórico de atividades.
+ */
+async function getFormattedCandidate(db, candidateId, { forStaff = false } = {}) {
   const [candRows] = await db.query('SELECT * FROM candidate WHERE candidate_id = ?', [candidateId])
   if (!candRows.length) return null
   const c = candRows[0]
@@ -97,21 +129,41 @@ async function getFormattedCandidate(db, candidateId) {
   )
 
   const [attachments] = await db.query(
-    `SELECT attachment_id, title, original_filename, stored_filename, content_type, resume, file_size_kb, date_created
+    `SELECT attachment_id, title, original_filename, stored_filename, directory_name, content_type, resume, file_size_kb, date_created
      FROM attachment
      WHERE data_item_type = 100 AND data_item_id = ?
      ORDER BY date_created DESC`,
     [candidateId]
   )
 
-  // O histórico de atividades (observações internas do RH) não é enviado ao candidato
-  return formatCandidateProfile(c, extras, apps, attachments)
+  if (forStaff) {
+    const [activities] = await db.query(
+      `SELECT activity_id, notes, date_created
+       FROM activity
+       WHERE data_item_type = 100 AND data_item_id = ?
+       ORDER BY date_created DESC LIMIT 20`,
+      [candidateId]
+    )
+    return formatCandidateProfile(c, extras, apps, attachments, activities)
+  }
+
+  const profile = formatCandidateProfile(
+    c,
+    extras,
+    apps,
+    attachments.filter((a) => isCandidateOwnAttachment(a))
+  )
+  profile.extra_fields = Object.fromEntries(
+    Object.entries(extras).filter(([name]) => CANDIDATE_VISIBLE_EXTRA_FIELDS.has(name))
+  )
+  profile.attachments = profile.attachments.map(({ stored_filename: _stored, directory_name: _dir, ...rest }) => rest)
+  return profile
 }
 
 // ============================================================================
 // 1. LOOKUP DE STATUS DE CADASTRO POR E-MAIL (Verificação de Disponibilidade)
 // ============================================================================
-router.get('/lookup', async (req, res) => {
+router.get('/lookup', textFields('email'), async (req, res) => {
   try {
     const { email } = req.query
     if (!email?.trim()) {
@@ -138,7 +190,7 @@ router.get('/lookup', async (req, res) => {
 // ============================================================================
 // 2. LOGIN DO CANDIDATO (candidate_auth + Proteção contra Força Bruta & Lockout)
 // ============================================================================
-router.post('/login', authLimiter, async (req, res) => {
+router.post('/login', candidateLoginLimiter, textFields('email', 'password'), async (req, res) => {
   try {
     const { email, password } = req.body
     if (!email?.trim()) {
@@ -195,7 +247,11 @@ router.post('/login', authLimiter, async (req, res) => {
       return sendError(res, 'Informe sua senha de acesso.', 400)
     }
 
-    const passwordMatch = verifyPassword(password, auth.password_hash)
+    // As senhas são gravadas sem espaços nas pontas (hashPassword(password.trim())): aceita a digitada como foi
+    // e também sem os espaços, para quem criou a senha com espaço no início ou no fim
+    const passwordMatch =
+      verifyPassword(password, auth.password_hash) ||
+      (password.trim() !== password && verifyPassword(password.trim(), auth.password_hash))
 
     if (!passwordMatch) {
       // Bloqueio já vencido zera a contagem: sem isso, um erro a cada 15 min manteria a conta travada
@@ -249,7 +305,7 @@ router.post('/login', authLimiter, async (req, res) => {
 // ============================================================================
 // 3. DEFINIR / ALTERAR SENHA DO CANDIDATO
 // ============================================================================
-router.post('/set-password', authLimiter, async (req, res) => {
+router.post('/set-password', authLimiter, textFields('email', 'password', 'current_password'), async (req, res) => {
   try {
     const { email, password, current_password } = req.body
     if (!email?.trim() || !password?.trim()) {
@@ -293,7 +349,11 @@ router.post('/set-password', authLimiter, async (req, res) => {
 
     // 2. Se não está autenticado por token mas possui senha configurada, exige senha atual
     if (!isAuthorized && authRows.length > 0 && authRows[0].password_hash) {
-      if (current_password?.trim() && verifyPassword(current_password, authRows[0].password_hash)) {
+      if (
+        current_password?.trim() &&
+        (verifyPassword(current_password, authRows[0].password_hash) ||
+          verifyPassword(current_password.trim(), authRows[0].password_hash))
+      ) {
         isAuthorized = true
       }
     }
@@ -350,7 +410,7 @@ router.post('/set-password', authLimiter, async (req, res) => {
 // ============================================================================
 // 4. SOLICITAÇÃO DE RECUPERAÇÃO DE SENHA (Forgot Password — Brevo E-mail)
 // ============================================================================
-router.post('/forgot-password', passwordResetLimiter, emailCooldownLimiter, async (req, res) => {
+router.post('/forgot-password', textFields('email'), passwordResetLimiter, emailCooldownLimiter, async (req, res) => {
   try {
     const { email } = req.body
     if (!email?.trim()) {
@@ -431,7 +491,7 @@ router.post('/forgot-password', passwordResetLimiter, emailCooldownLimiter, asyn
 // ============================================================================
 // 4.1. SOLICITAÇÃO DE PRIMEIRO ACESSO (First Access — Brevo E-mail)
 // ============================================================================
-router.post('/first-access', passwordResetLimiter, emailCooldownLimiter, async (req, res) => {
+router.post('/first-access', textFields('email'), passwordResetLimiter, emailCooldownLimiter, async (req, res) => {
   try {
     const { email } = req.body
     if (!email?.trim()) {
@@ -513,7 +573,7 @@ router.post('/first-access', passwordResetLimiter, emailCooldownLimiter, async (
 // ============================================================================
 // 5. REDEFINIÇÃO DE SENHA COM CÓDIGO DE 6 DÍGITOS (Reset Password)
 // ============================================================================
-router.post('/reset-password', passwordResetLimiter, async (req, res) => {
+router.post('/reset-password', resetCodeLimiter, textFields('code', 'token', 'password'), async (req, res) => {
   try {
     const rawCode = (req.body.code || req.body.token || '').toString().trim()
     const { password } = req.body
@@ -606,163 +666,204 @@ router.get('/me', candidateAuth, async (req, res) => {
 // ============================================================================
 // 7. CADASTRO / ATUALIZAÇÃO NO BANCO DE TALENTOS & CANDIDATURA DIRETA
 // ============================================================================
-router.post('/register', registrationLimiter, talentPoolRegistrationUpload, async (req, res) => {
-  const db = await getDb()
-  const conn = await db.getConnection()
+router.post(
+  '/register',
+  registrationLimiter,
+  talentPoolRegistrationUpload,
+  textFields(
+    'email',
+    'password',
+    'current_password',
+    'code',
+    'token',
+    'first_name',
+    'last_name',
+    'phone',
+    'city',
+    'state',
+    'linkedin',
+    'desired_role',
+    'travel_availability',
+    'can_relocate',
+    'desired_pay',
+    'experience_years',
+    'notes',
+    'consent_lgpd',
+    'job_id',
+    'current_employer',
+    'last_role',
+    'education_level',
+    'course',
+    'institution',
+    'graduation_year',
+    'address'
+  ),
+  async (req, res) => {
+    const db = await getDb()
+    const conn = await db.getConnection()
 
-  try {
-    await conn.beginTransaction()
+    try {
+      // READ COMMITTED só nesta transação: em REPEATABLE READ, as buscas/remoções sem resultado
+      // nos registros de um candidato novo (extra_field, attachment) travam o fim do índice
+      // (gap lock), e cadastros simultâneos entravam em deadlock (500). A unicidade do e-mail
+      // continua garantida pelo índice único idx_candidate_email1_unique.
+      await conn.query('SET TRANSACTION ISOLATION LEVEL READ COMMITTED')
+      await conn.beginTransaction()
 
-    const {
-      first_name,
-      last_name,
-      email,
-      phone,
-      password,
-      city,
-      state,
-      linkedin,
-      desired_role,
-      travel_availability,
-      can_relocate,
-      desired_pay,
-      experience_years,
-      notes,
-      key_skills,
-      consent_lgpd,
-      job_id,
-    } = req.body
+      const {
+        first_name,
+        last_name,
+        email,
+        phone,
+        password,
+        city,
+        state,
+        linkedin,
+        desired_role,
+        travel_availability,
+        can_relocate,
+        desired_pay,
+        experience_years,
+        notes,
+        key_skills,
+        consent_lgpd,
+        job_id,
+      } = req.body
 
-    const resumeFile = req.files?.resume?.[0] || req.file || null
-    const photoFile = req.files?.photo?.[0] || null
+      const resumeFile = req.files?.resume?.[0] || req.file || null
+      const photoFile = req.files?.photo?.[0] || null
 
-    if (resumeFile) {
-      const v = await validateUploadedFile(resumeFile.path, resumeFile.originalname)
-      if (!v.valid) {
-        await conn.rollback()
-        return sendError(res, v.error || 'Arquivo de currículo inválido.', 400)
-      }
-    }
-
-    if (photoFile) {
-      const v = await validateUploadedFile(photoFile.path, photoFile.originalname)
-      if (!v.valid) {
-        await conn.rollback()
-        return sendError(res, v.error || 'Arquivo de foto inválido.', 400)
-      }
-    }
-
-    // Parse e Sanitização de Formações e Experiências
-    let educationsList = []
-    if (req.body.educations) {
-      try {
-        const raw = typeof req.body.educations === 'string' ? JSON.parse(req.body.educations) : req.body.educations
-        if (Array.isArray(raw)) {
-          educationsList = raw.slice(0, 20)
+      if (resumeFile) {
+        const v = await validateUploadedFile(resumeFile.path, resumeFile.originalname)
+        if (!v.valid) {
+          await conn.rollback()
+          return sendError(res, v.error || 'Arquivo de currículo inválido.', 400)
         }
-      } catch (e) {
-        console.warn('Erro ao parsear educations:', e.message)
       }
-    }
 
-    let experiencesList = []
-    if (req.body.experiences) {
-      try {
-        const raw = typeof req.body.experiences === 'string' ? JSON.parse(req.body.experiences) : req.body.experiences
-        if (Array.isArray(raw)) {
-          experiencesList = raw.slice(0, 20)
+      if (photoFile) {
+        const v = await validateUploadedFile(photoFile.path, photoFile.originalname)
+        if (!v.valid) {
+          await conn.rollback()
+          return sendError(res, v.error || 'Arquivo de foto inválido.', 400)
         }
-      } catch (e) {
-        console.warn('Erro ao parsear experiences:', e.message)
       }
-    }
 
-    // Validações obrigatórias
-    if (!first_name?.trim() || !last_name?.trim() || !email?.trim() || !phone?.trim()) {
-      await conn.rollback()
-      return sendError(res, 'Preencha os campos obrigatórios: Nome, Sobrenome, E-mail e WhatsApp/Telefone.', 400)
-    }
-
-    // Consentimento LGPD é obrigatório — validado também no servidor, não apenas no formulário
-    if (!['true', '1', true, 1].includes(consent_lgpd)) {
-      await conn.rollback()
-      return sendError(res, 'É necessário concordar com o Termo de Consentimento (LGPD) para concluir o cadastro.', 400)
-    }
-
-    const cleanEmail = email.trim().toLowerCase()
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
-      await conn.rollback()
-      return sendError(res, 'E-mail inválido.', 400)
-    }
-
-    // Categorias de múltipla escolha (áreas de interesse e CNH)
-    const areasField = readMultiValueField(req.body.interest_area, 'Áreas de Interesse')
-    const cnhField = readMultiValueField(req.body.driver_license, 'CNH')
-    if (areasField.error || cnhField.error) {
-      await conn.rollback()
-      return sendError(res, areasField.error || cnhField.error, 400)
-    }
-    if (req.body.interest_area !== undefined && !areasField.items.length) {
-      await conn.rollback()
-      return sendError(res, 'Selecione pelo menos uma área de interesse.', 400)
-    }
-    const interestArea = serializeList(areasField.items)
-    const driverLicense = serializeList(parseCnh(cnhField.items))
-    // Nunca deixa o banco truncar a lista: o valor tem de caber inteiro em extra_field.value
-    if (!fitsExtraFieldValue(interestArea) || !fitsExtraFieldValue(driverLicense)) {
-      await conn.rollback()
-      return sendError(res, 'As opções selecionadas excedem o tamanho máximo permitido.', 400)
-    }
-
-    const cleanPhone = phone.trim()
-    const cleanFirst = first_name.trim()
-    const cleanLast = last_name.trim()
-
-    // 1. DEDUPLICAÇÃO & BLOQUEIO DE CADASTRO DUPLICADO
-    const [existing] = await conn.query(
-      'SELECT candidate_id, source FROM candidate WHERE email1 = ? OR email2 = ? LIMIT 1',
-      [cleanEmail, cleanEmail]
-    )
-
-    let candidateId
-    let isNew = false
-
-    // Verifica se o usuário enviou um token válido de autenticação
-    const authHeader = req.headers.authorization
-    let authenticatedCandidateId = null
-    // Sessão com assinatura válida mas encerrada (senha trocada em outro aparelho / inativo)
-    let revokedSession = null
-    if (authHeader?.startsWith('Bearer ')) {
-      const token = authHeader.split(' ')[1]
-      const payload = verifyCandidateToken(token)
-      if (payload?.candidate_id) {
-        const sessionError = await getCandidateSessionError(conn, payload)
-        if (sessionError) revokedSession = { candidateId: payload.candidate_id, message: sessionError }
-        else authenticatedCandidateId = payload.candidate_id
+      // Parse e Sanitização de Formações e Experiências
+      let educationsList = []
+      if (req.body.educations) {
+        try {
+          const raw = typeof req.body.educations === 'string' ? JSON.parse(req.body.educations) : req.body.educations
+          if (Array.isArray(raw)) {
+            educationsList = raw.slice(0, 20)
+          }
+        } catch (e) {
+          console.warn('Erro ao parsear educations:', e.message)
+        }
       }
-    }
 
-    const mainEmployer = experiencesList[0]?.company || req.body.current_employer || ''
-    const mainRole = experiencesList[0]?.role || req.body.last_role || desired_role || ''
+      let experiencesList = []
+      if (req.body.experiences) {
+        try {
+          const raw = typeof req.body.experiences === 'string' ? JSON.parse(req.body.experiences) : req.body.experiences
+          if (Array.isArray(raw)) {
+            experiencesList = raw.slice(0, 20)
+          }
+        } catch (e) {
+          console.warn('Erro ao parsear experiences:', e.message)
+        }
+      }
 
-    if (existing.length > 0) {
-      // Se o e-mail já existe e quem está enviando NÃO é o candidato autenticado:
-      if (!authenticatedCandidateId || Number(authenticatedCandidateId) !== Number(existing[0].candidate_id)) {
+      // Validações obrigatórias
+      if (!first_name?.trim() || !last_name?.trim() || !email?.trim() || !phone?.trim()) {
         await conn.rollback()
-        // O próprio candidato com a sessão encerrada: pede novo login em vez do aviso de e-mail duplicado
-        if (revokedSession && Number(revokedSession.candidateId) === Number(existing[0].candidate_id)) {
-          return sendError(res, revokedSession.message, 401)
-        }
+        return sendError(res, 'Preencha os campos obrigatórios: Nome, Sobrenome, E-mail e WhatsApp/Telefone.', 400)
+      }
+
+      // Consentimento LGPD é obrigatório — validado também no servidor, não apenas no formulário
+      if (!['true', '1', true, 1].includes(consent_lgpd)) {
+        await conn.rollback()
         return sendError(
           res,
-          'Este e-mail já possui cadastro em nosso sistema. Por favor, acesse a Área do Candidato para entrar com sua senha ou recuperar seu acesso.',
-          409
+          'É necessário concordar com o Termo de Consentimento (LGPD) para concluir o cadastro.',
+          400
         )
       }
 
-      candidateId = existing[0].candidate_id
-      await conn.query(
-        `UPDATE candidate SET
+      const cleanEmail = email.trim().toLowerCase()
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(cleanEmail)) {
+        await conn.rollback()
+        return sendError(res, 'E-mail inválido.', 400)
+      }
+
+      // Categorias de múltipla escolha (áreas de interesse e CNH)
+      const areasField = readMultiValueField(req.body.interest_area, 'Áreas de Interesse')
+      const cnhField = readMultiValueField(req.body.driver_license, 'CNH')
+      if (areasField.error || cnhField.error) {
+        await conn.rollback()
+        return sendError(res, areasField.error || cnhField.error, 400)
+      }
+      if (req.body.interest_area !== undefined && !areasField.items.length) {
+        await conn.rollback()
+        return sendError(res, 'Selecione pelo menos uma área de interesse.', 400)
+      }
+      const interestArea = serializeList(areasField.items)
+      const driverLicense = serializeList(parseCnh(cnhField.items))
+      // Nunca deixa o banco truncar a lista: o valor tem de caber inteiro em extra_field.value
+      if (!fitsExtraFieldValue(interestArea) || !fitsExtraFieldValue(driverLicense)) {
+        await conn.rollback()
+        return sendError(res, 'As opções selecionadas excedem o tamanho máximo permitido.', 400)
+      }
+
+      const cleanPhone = phone.trim()
+      const cleanFirst = first_name.trim()
+      const cleanLast = last_name.trim()
+
+      // 1. DEDUPLICAÇÃO & BLOQUEIO DE CADASTRO DUPLICADO
+      const [existing] = await conn.query(
+        'SELECT candidate_id, source FROM candidate WHERE email1 = ? OR email2 = ? LIMIT 1',
+        [cleanEmail, cleanEmail]
+      )
+
+      let candidateId
+      let isNew = false
+
+      // Verifica se o usuário enviou um token válido de autenticação
+      const authHeader = req.headers.authorization
+      let authenticatedCandidateId = null
+      // Sessão com assinatura válida mas encerrada (senha trocada em outro aparelho / inativo)
+      let revokedSession = null
+      if (authHeader?.startsWith('Bearer ')) {
+        const token = authHeader.split(' ')[1]
+        const payload = verifyCandidateToken(token)
+        if (payload?.candidate_id) {
+          const sessionError = await getCandidateSessionError(conn, payload)
+          if (sessionError) revokedSession = { candidateId: payload.candidate_id, message: sessionError }
+          else authenticatedCandidateId = payload.candidate_id
+        }
+      }
+
+      const mainEmployer = experiencesList[0]?.company || req.body.current_employer || ''
+      const mainRole = experiencesList[0]?.role || req.body.last_role || desired_role || ''
+
+      if (existing.length > 0) {
+        // Se o e-mail já existe e quem está enviando NÃO é o candidato autenticado:
+        if (!authenticatedCandidateId || Number(authenticatedCandidateId) !== Number(existing[0].candidate_id)) {
+          await conn.rollback()
+          // O próprio candidato com a sessão encerrada: pede novo login em vez do aviso de e-mail duplicado
+          if (revokedSession && Number(revokedSession.candidateId) === Number(existing[0].candidate_id)) {
+            return sendError(res, revokedSession.message, 401)
+          }
+          return sendError(
+            res,
+            'Este e-mail já possui cadastro em nosso sistema. Por favor, acesse a Área do Candidato para entrar com sua senha ou recuperar seu acesso.',
+            409
+          )
+        }
+
+        candidateId = existing[0].candidate_id
+        await conn.query(
+          `UPDATE candidate SET
           first_name = ?,
           last_name = ?,
           phone_cell = ?,
@@ -776,219 +877,226 @@ router.post('/register', registrationLimiter, talentPoolRegistrationUpload, asyn
           key_skills = COALESCE(NULLIF(?, ''), key_skills),
           date_modified = NOW()
         WHERE candidate_id = ?`,
-        [
-          cleanFirst,
-          cleanLast,
-          cleanPhone,
-          city?.trim() || null,
-          state?.trim()?.toUpperCase() || null,
-          // Campos ausentes na requisição (ex.: candidatura em 1 clique) preservam o valor salvo
-          linkedin !== undefined ? 1 : 0,
-          linkedin?.trim() || null,
-          mainEmployer.trim(),
-          desired_pay?.trim() || '',
-          can_relocate !== undefined ? 1 : 0,
-          can_relocate === '1' || can_relocate === true || can_relocate === 'true' ? 1 : 0,
-          notes?.trim() || '',
-          Array.isArray(key_skills) ? key_skills.join(', ') : key_skills?.trim() || '',
-          candidateId,
-        ]
-      )
-    } else {
-      isNew = true
-      const [insertRes] = await conn.query(
-        `INSERT INTO candidate (
+          [
+            cleanFirst,
+            cleanLast,
+            cleanPhone,
+            city?.trim() || null,
+            state?.trim()?.toUpperCase() || null,
+            // Campos ausentes na requisição (ex.: candidatura em 1 clique) preservam o valor salvo
+            linkedin !== undefined ? 1 : 0,
+            linkedin?.trim() || null,
+            mainEmployer.trim(),
+            desired_pay?.trim() || '',
+            can_relocate !== undefined ? 1 : 0,
+            can_relocate === '1' || can_relocate === true || can_relocate === 'true' ? 1 : 0,
+            notes?.trim() || '',
+            Array.isArray(key_skills) ? key_skills.join(', ') : key_skills?.trim() || '',
+            candidateId,
+          ]
+        )
+      } else {
+        isNew = true
+        const [insertRes] = await conn.query(
+          `INSERT INTO candidate (
           first_name, last_name, email1, phone_cell,
           city, state, web_site, current_employer,
           desired_pay, can_relocate, notes, key_skills,
           source, is_active, date_created, date_modified, entered_by
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Banco de Talentos A&L', 1, NOW(), NOW(), 0)`,
-        [
-          cleanFirst,
-          cleanLast,
-          cleanEmail,
-          cleanPhone,
-          city?.trim() || 'Parauapebas',
-          state?.trim()?.toUpperCase() || 'PA',
-          linkedin?.trim() || null,
-          mainEmployer.trim() || null,
-          desired_pay?.trim() || null,
-          can_relocate === '1' || can_relocate === true || can_relocate === 'true' ? 1 : 0,
-          notes?.trim() || null,
-          Array.isArray(key_skills) ? key_skills.join(', ') : key_skills?.trim() || null,
-        ]
-      )
-      candidateId = insertRes.insertId
-    }
-
-    // 2. EXTRA FIELDS
-    const primaryEducation = educationsList[0] || {}
-    const extraFieldsMap = {
-      'Area de Interesse': interestArea || null,
-      'Cargo Desejado': desired_role?.trim() || null,
-      'Disponibilidade para Viagens': travel_availability?.trim() || null,
-      CNH: driverLicense || null,
-      Escolaridade: primaryEducation.level || req.body.education_level || null,
-      Curso: primaryEducation.course || req.body.course || null,
-      'Instituicao de Ensino': primaryEducation.institution || req.body.institution || null,
-      'Ano de Conclusao': primaryEducation.year || req.body.graduation_year || null,
-      'Tempo de Experiencia': experience_years?.trim() || null,
-      'Ultimo Cargo': mainRole.trim() || null,
-      'Formacao Academica': educationsList.length ? JSON.stringify(educationsList) : null,
-      'Historico Profissional': experiencesList.length ? JSON.stringify(experiencesList) : null,
-      'Consentimento LGPD': consent_lgpd
-        ? `Autorizado em ${new Date().toLocaleString('pt-BR')} (IP: ${req.ip || '127.0.0.1'})`
-        : null,
-    }
-
-    for (const [fieldName, val] of Object.entries(extraFieldsMap)) {
-      if (val !== null && val !== undefined && val !== '') {
-        await conn.query('DELETE FROM extra_field WHERE data_item_id = ? AND data_item_type = 100 AND field_name = ?', [
-          candidateId,
-          fieldName,
-        ])
-        await conn.query(
-          'INSERT INTO extra_field (data_item_id, field_name, value, import_id, data_item_type) VALUES (?, ?, ?, 0, 100)',
-          [candidateId, fieldName, String(val)]
+          [
+            cleanFirst,
+            cleanLast,
+            cleanEmail,
+            cleanPhone,
+            city?.trim() || 'Parauapebas',
+            state?.trim()?.toUpperCase() || 'PA',
+            linkedin?.trim() || null,
+            mainEmployer.trim() || null,
+            desired_pay?.trim() || null,
+            can_relocate === '1' || can_relocate === true || can_relocate === 'true' ? 1 : 0,
+            notes?.trim() || null,
+            Array.isArray(key_skills) ? key_skills.join(', ') : key_skills?.trim() || null,
+          ]
         )
+        candidateId = insertRes.insertId
       }
-    }
 
-    // Validação de arquivo de upload enviado
-    if (req.file) {
-      const validation = await validateUploadedFile(req.file.path, req.file.originalname)
-      if (!validation.valid) {
-        await conn.rollback()
-        return sendError(res, validation.error || 'Arquivo de currículo inválido.', 400)
+      // 2. EXTRA FIELDS
+      const primaryEducation = educationsList[0] || {}
+      const extraFieldsMap = {
+        'Area de Interesse': interestArea || null,
+        'Cargo Desejado': desired_role?.trim() || null,
+        'Disponibilidade para Viagens': travel_availability?.trim() || null,
+        CNH: driverLicense || null,
+        Escolaridade: primaryEducation.level || req.body.education_level || null,
+        Curso: primaryEducation.course || req.body.course || null,
+        'Instituicao de Ensino': primaryEducation.institution || req.body.institution || null,
+        'Ano de Conclusao': primaryEducation.year || req.body.graduation_year || null,
+        'Tempo de Experiencia': experience_years?.trim() || null,
+        'Ultimo Cargo': mainRole.trim() || null,
+        'Formacao Academica': educationsList.length ? JSON.stringify(educationsList) : null,
+        'Historico Profissional': experiencesList.length ? JSON.stringify(experiencesList) : null,
+        'Consentimento LGPD': consent_lgpd
+          ? `Autorizado em ${new Date().toLocaleString('pt-BR')} (IP: ${req.ip || '127.0.0.1'})`
+          : null,
       }
-    }
 
-    // 3. CANDIDATE_AUTH (Grava senha exclusivamente no cadastro de NOVO candidato)
-    // Bloqueia qualquer alteração de senha de candidatos pré-existentes via /register
-    if (isNew && password && password.trim().length >= 8) {
-      const pwdPolicy = validatePasswordPolicy(password.trim())
-      if (pwdPolicy.valid) {
-        const newHash = hashPassword(password.trim())
-        await conn.query(
-          `INSERT INTO candidate_auth (candidate_id, password_hash, failed_attempts, created_at, updated_at)
-           VALUES (?, ?, 0, NOW(), NOW())`,
-          [candidateId, newHash]
-        )
-      }
-    }
-
-    // 4. ANEXO DE CURRÍCULO E FOTO DE PERFIL
-    let attachmentId = null
-    if (resumeFile) {
-      attachmentId = await saveCandidateAttachment(conn, candidateId, resumeFile)
-    }
-    let photoAttachmentId = null
-    if (photoFile) {
-      photoAttachmentId = await saveCandidatePhoto(conn, candidateId, photoFile)
-    }
-
-    // 5. SE `job_id` INFORMADO, VINCULA AO PIPELINE DA VAGA
-    let appliedJobTitle = null
-    if (job_id) {
-      const jobId = parseInt(job_id)
-      if (jobId) {
-        const [jobCheck] = await conn.query(
-          'SELECT title, status, public, is_admin_hidden FROM joborder WHERE joborder_id = ?',
-          [jobId]
-        )
-        const jobIsOpen = jobCheck.length > 0 && isJobPublished(jobCheck[0])
-        if (jobIsOpen) {
-          appliedJobTitle = jobCheck[0].title
-
-          const [existsInJob] = await conn.query(
-            'SELECT candidate_joborder_id FROM candidate_joborder WHERE candidate_id = ? AND joborder_id = ?',
-            [candidateId, jobId]
-          )
-
-          if (existsInJob.length > 0) {
-            await conn.rollback()
-            return sendError(
-              res,
-              `Este e-mail já possui uma candidatura registrada para a vaga "${appliedJobTitle}". Acesse a Área do Candidato para acompanhar o processo seletivo.`,
-              409
-            )
-          }
-
+      for (const [fieldName, val] of Object.entries(extraFieldsMap)) {
+        if (val !== null && val !== undefined && val !== '') {
           await conn.query(
-            `INSERT INTO candidate_joborder (
-              candidate_id, joborder_id, status, added_by, date_created, date_modified
-            ) VALUES (?, ?, 100, 0, NOW(), NOW())`,
-            [candidateId, jobId]
+            'DELETE FROM extra_field WHERE data_item_id = ? AND data_item_type = 100 AND field_name = ?',
+            [candidateId, fieldName]
           )
-
           await conn.query(
-            `INSERT INTO candidate_joborder_status_history (
-              candidate_id, joborder_id, date, status_from, status_to
-            ) VALUES (?, ?, NOW(), 0, 100)`,
-            [candidateId, jobId]
+            'INSERT INTO extra_field (data_item_id, field_name, value, import_id, data_item_type) VALUES (?, ?, ?, 0, 100)',
+            [candidateId, fieldName, String(val)]
           )
         }
       }
-    }
 
-    // 6. REGISTRO DE ATIVIDADE
-    const activityNote = appliedJobTitle
-      ? `Candidatura enviada para a vaga "${appliedJobTitle}" e perfil registrado no Banco de Talentos.`
-      : isNew
-        ? `Cadastro realizado no Banco de Talentos A&L (Área: ${interestArea || 'Geral'})`
-        : `Perfil atualizado no Banco de Talentos A&L (Área: ${interestArea || 'Geral'})`
+      // Validação de arquivo de upload enviado
+      if (req.file) {
+        const validation = await validateUploadedFile(req.file.path, req.file.originalname)
+        if (!validation.valid) {
+          await conn.rollback()
+          return sendError(res, validation.error || 'Arquivo de currículo inválido.', 400)
+        }
+      }
 
-    await conn.query(
-      `INSERT INTO activity (
+      // 3. CANDIDATE_AUTH (Grava senha exclusivamente no cadastro de NOVO candidato)
+      // Bloqueia qualquer alteração de senha de candidatos pré-existentes via /register
+      if (isNew && password && password.trim().length >= 8) {
+        const pwdPolicy = validatePasswordPolicy(password.trim())
+        if (pwdPolicy.valid) {
+          const newHash = hashPassword(password.trim())
+          await conn.query(
+            `INSERT INTO candidate_auth (candidate_id, password_hash, failed_attempts, created_at, updated_at)
+           VALUES (?, ?, 0, NOW(), NOW())`,
+            [candidateId, newHash]
+          )
+        }
+      }
+
+      // 4. ANEXO DE CURRÍCULO E FOTO DE PERFIL
+      let attachmentId = null
+      if (resumeFile) {
+        attachmentId = await saveCandidateAttachment(conn, candidateId, resumeFile, { isNewCandidate: isNew })
+      }
+      let photoAttachmentId = null
+      if (photoFile) {
+        photoAttachmentId = await saveCandidatePhoto(conn, candidateId, photoFile, { isNewCandidate: isNew })
+      }
+
+      // 5. SE `job_id` INFORMADO, VINCULA AO PIPELINE DA VAGA
+      let appliedJobTitle = null
+      // Vaga informada que não aceita mais candidaturas: o perfil é salvo, e a resposta avisa
+      let jobUnavailable = false
+      if (job_id) {
+        const jobId = parseInt(job_id)
+        if (jobId) {
+          const [jobCheck] = await conn.query(
+            'SELECT title, status, public, is_admin_hidden FROM joborder WHERE joborder_id = ?',
+            [jobId]
+          )
+          const jobIsOpen = jobCheck.length > 0 && isJobPublished(jobCheck[0])
+          jobUnavailable = !jobIsOpen
+          if (jobIsOpen) {
+            appliedJobTitle = jobCheck[0].title
+
+            const [existsInJob] = await conn.query(
+              'SELECT candidate_joborder_id FROM candidate_joborder WHERE candidate_id = ? AND joborder_id = ?',
+              [candidateId, jobId]
+            )
+
+            if (existsInJob.length > 0) {
+              await conn.rollback()
+              return sendError(
+                res,
+                `Este e-mail já possui uma candidatura registrada para a vaga "${appliedJobTitle}". Acesse a Área do Candidato para acompanhar o processo seletivo.`,
+                409
+              )
+            }
+
+            await conn.query(
+              `INSERT INTO candidate_joborder (
+              candidate_id, joborder_id, status, added_by, date_created, date_modified
+            ) VALUES (?, ?, 100, 0, NOW(), NOW())`,
+              [candidateId, jobId]
+            )
+
+            await conn.query(
+              `INSERT INTO candidate_joborder_status_history (
+              candidate_id, joborder_id, date, status_from, status_to
+            ) VALUES (?, ?, NOW(), 0, 100)`,
+              [candidateId, jobId]
+            )
+          }
+        }
+      }
+
+      // 6. REGISTRO DE ATIVIDADE
+      const activityNote = appliedJobTitle
+        ? `Candidatura enviada para a vaga "${appliedJobTitle}" e perfil registrado no Banco de Talentos.`
+        : isNew
+          ? `Cadastro realizado no Banco de Talentos A&L (Área: ${interestArea || 'Geral'})`
+          : `Perfil atualizado no Banco de Talentos A&L (Área: ${interestArea || 'Geral'})`
+
+      await conn.query(
+        `INSERT INTO activity (
         data_item_id, data_item_type, type, notes, date_created, entered_by
       ) VALUES (?, 100, 400, ?, NOW(), 0)`,
-      [candidateId, activityNote]
-    )
-
-    await conn.commit()
-
-    const token = signCandidateToken({
-      candidate_id: candidateId,
-      email: cleanEmail,
-      name: `${cleanFirst} ${cleanLast}`,
-    })
-
-    return sendSuccess(
-      res,
-      {
-        isNew,
-        token,
-        candidate_id: candidateId,
-        attachment_id: attachmentId,
-        photo_attachment_id: photoAttachmentId,
-        job_title: appliedJobTitle,
-      },
-      appliedJobTitle
-        ? `Candidatura para a vaga "${appliedJobTitle}" realizada com sucesso!`
-        : isNew
-          ? 'Cadastro realizado com sucesso no Banco de Talentos da A&L Engenharia!'
-          : 'Perfil atualizado com sucesso no Banco de Talentos!',
-      200
-    )
-  } catch (err) {
-    await conn.rollback()
-    console.error('Erro no cadastro do Banco de Talentos:', err)
-
-    // Corrida entre dois cadastros simultâneos com o mesmo e-mail (ex.: duplo
-    // clique) — o índice único de candidate.email1 é quem decide por último.
-    if (err.code === 'ER_DUP_ENTRY') {
-      return sendError(
-        res,
-        'Este e-mail já possui cadastro em nosso sistema. Por favor, acesse a Área do Candidato para entrar com sua senha ou recuperar seu acesso.',
-        409
+        [candidateId, activityNote]
       )
-    }
 
-    return sendError(res, 'Erro interno ao processar cadastro.', 500)
-  } finally {
-    conn.release()
+      await conn.commit()
+
+      const token = signCandidateToken({
+        candidate_id: candidateId,
+        email: cleanEmail,
+        name: `${cleanFirst} ${cleanLast}`,
+      })
+
+      return sendSuccess(
+        res,
+        {
+          isNew,
+          token,
+          candidate_id: candidateId,
+          attachment_id: attachmentId,
+          photo_attachment_id: photoAttachmentId,
+          job_title: appliedJobTitle,
+          job_unavailable: jobUnavailable,
+        },
+        appliedJobTitle
+          ? `Candidatura para a vaga "${appliedJobTitle}" realizada com sucesso!`
+          : jobUnavailable
+            ? 'Seu perfil foi salvo no Banco de Talentos, mas esta vaga não está mais aceitando candidaturas.'
+            : isNew
+              ? 'Cadastro realizado com sucesso no Banco de Talentos da A&L Engenharia!'
+              : 'Perfil atualizado com sucesso no Banco de Talentos!',
+        200
+      )
+    } catch (err) {
+      await conn.rollback()
+      console.error('Erro no cadastro do Banco de Talentos:', err)
+
+      // Corrida entre dois cadastros simultâneos com o mesmo e-mail (ex.: duplo
+      // clique) — o índice único de candidate.email1 é quem decide por último.
+      if (err.code === 'ER_DUP_ENTRY') {
+        return sendError(
+          res,
+          'Este e-mail já possui cadastro em nosso sistema. Por favor, acesse a Área do Candidato para entrar com sua senha ou recuperar seu acesso.',
+          409
+        )
+      }
+
+      return sendError(res, 'Erro interno ao processar cadastro.', 500)
+    } finally {
+      conn.release()
+    }
   }
-})
+)
 
 // ============================================================================
 // UPLOAD EXCLUSIVO DE FOTO DE PERFIL (PORTAL DO CANDIDATO)
@@ -1142,7 +1250,9 @@ router.get('/candidates', adminAuth, async (req, res) => {
       const areaKey = categoryKey(area)
       const isListedArea = (await getInterestAreas(db)).some((item) => categoryKey(item) === areaKey)
       const areaCondition = isListedArea
-        ? `LOCATE(CONCAT(';', ?, ';'), CONCAT(';', REGEXP_REPLACE(TRIM(ef_area.value), '[[:space:]]*;[[:space:]]*', ';'), ';')) > 0`
+        ? // Separador do portal é ';'; valores digitados pelo RH no OpenCATS podem usar ','
+          `(LOCATE(CONCAT(';', ?, ';'), CONCAT(';', REGEXP_REPLACE(TRIM(ef_area.value), '[[:space:]]*;[[:space:]]*', ';'), ';')) > 0
+            OR LOCATE(CONCAT(';', ?, ';'), CONCAT(';', REGEXP_REPLACE(TRIM(ef_area.value), '[[:space:]]*[;,][[:space:]]*', ';'), ';')) > 0)`
         : 'ef_area.value LIKE ?'
 
       whereClauses.push(`EXISTS (
@@ -1152,7 +1262,8 @@ router.get('/candidates', adminAuth, async (req, res) => {
           AND ef_area.field_name = 'Area de Interesse'
           AND ${areaCondition}
       )`)
-      params.push(isListedArea ? area.trim() : `%${area.trim()}%`)
+      if (isListedArea) params.push(area.trim(), area.trim())
+      else params.push(`%${area.trim()}%`)
     }
 
     if (experience?.trim()) {
@@ -1227,7 +1338,7 @@ router.get('/candidates', adminAuth, async (req, res) => {
       LEFT JOIN (
         SELECT data_item_id, MAX(attachment_id) as photo_attachment_id
         FROM attachment
-        WHERE data_item_type = 100 AND (title = 'Foto de Perfil' OR content_type LIKE 'image/%')
+        WHERE data_item_type = 100 AND resume = 0 AND content_type LIKE 'image/%'
         GROUP BY data_item_id
       ) photo_att ON photo_att.data_item_id = c.candidate_id
       ${whereSql}
@@ -1339,7 +1450,7 @@ router.get('/candidates/:id', adminAuth, async (req, res) => {
       return sendError(res, 'ID inválido.', 400)
     }
 
-    const candidate = await getFormattedCandidate(db, candidateId)
+    const candidate = await getFormattedCandidate(db, candidateId, { forStaff: true })
     if (!candidate) {
       return sendError(res, 'Candidato não encontrado.', 404)
     }

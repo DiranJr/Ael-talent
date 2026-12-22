@@ -44,18 +44,52 @@ export const ACCESS_LEVEL = {
  * pausada no OpenCATS sai do portal mesmo que continue marcada como pública.
  * @param {string} alias alias da tabela joborder na consulta (opcional)
  */
+/**
+ * Middleware: garante que os campos de texto informados cheguem como string.
+ * Campo repetido em multipart/urlencoded vira array, e o JSON aceita objetos: nesses
+ * casos o valor é descartado e a validação da rota responde 400 (campo obrigatório)
+ * em vez de quebrar em .trim(). Número e booleano viram texto. Vale para body e query.
+ * Em rotas com upload, deve vir depois do multer (que preenche req.body).
+ */
+export function textFields(...keys) {
+  return (req, _res, next) => {
+    for (const source of [req.body, req.query]) {
+      if (!source || typeof source !== 'object') continue
+      for (const key of keys) {
+        const value = source[key]
+        if (value === undefined || value === null || typeof value === 'string') continue
+        if (typeof value === 'number' || typeof value === 'boolean') source[key] = String(value)
+        else delete source[key]
+      }
+    }
+    next()
+  }
+}
+
+/**
+ * Anexo que pertence ao portal do candidato: o currículo (resume = 1) ou a foto de perfil
+ * gravados PELO PORTAL, que ficam na raiz do diretório de upload (directory_name vazio).
+ * Tudo o que o RH anexa pelo OpenCATS ganha directory_name e é documento interno, mesmo com
+ * resume = 1 (o OpenCATS marca "Resume = Yes" por padrão ao anexar).
+ * Quem chamar precisa selecionar directory_name: sem a coluna, o anexo não é do candidato.
+ */
+export function isCandidateOwnAttachment(att) {
+  if (!att || !('directory_name' in att)) return false
+  if (String(att.directory_name ?? '').trim() !== '') return false
+  return Number(att.resume) === 1 || att.title === 'Foto de Perfil'
+}
+
 export function publishedJobSql(alias = '') {
   const p = alias ? `${alias}.` : ''
-  return `(${p}status = 'Active-Share' OR (${p}public = 1 AND ${p}status = 'Active' AND COALESCE(${p}is_admin_hidden, 0) = 0))`
+  // Ocultação administrativa do OpenCATS (is_admin_hidden) tira a vaga do portal em qualquer status
+  return `(COALESCE(${p}is_admin_hidden, 0) = 0 AND (${p}status = 'Active-Share' OR (${p}public = 1 AND ${p}status = 'Active')))`
 }
 
 /** Mesma regra de publishedJobSql para uma linha já lida (status, public, is_admin_hidden) */
 export function isJobPublished(job) {
   if (!job) return false
-  return (
-    job.status === 'Active-Share' ||
-    (Number(job.public) === 1 && job.status === 'Active' && !Number(job.is_admin_hidden))
-  )
+  if (Number(job.is_admin_hidden) === 1) return false
+  return job.status === 'Active-Share' || (Number(job.public) === 1 && job.status === 'Active')
 }
 
 /**
@@ -123,9 +157,9 @@ export function sendError(
 
 /** Nomes em disco dos anexos que serão substituídos (cláusula WHERE fixa, valores parametrizados) */
 async function listStoredFiles(dbOrConn, where, params) {
-  const [rows] = await dbOrConn
-    .execute(`SELECT stored_filename FROM attachment WHERE ${where}`, params)
-    .catch(() => [[]])
+  // FOR UPDATE: dentro da transação, trava as mesmas linhas que o DELETE seguinte vai remover
+  // (trocas simultâneas não deixam arquivo sem registro). Erro aqui interrompe a troca.
+  const [rows] = await dbOrConn.execute(`SELECT stored_filename FROM attachment WHERE ${where} FOR UPDATE`, params)
   return rows.map((row) => row.stored_filename).filter(Boolean)
 }
 
@@ -135,7 +169,7 @@ async function listStoredFiles(dbOrConn, where, params) {
  * @param {number} candidateId
  * @param {Express.Multer.File} file
  */
-export async function saveCandidateAttachment(dbOrConn, candidateId, file) {
+export async function saveCandidateAttachment(dbOrConn, candidateId, file, { isNewCandidate = false } = {}) {
   if (!file) return null
 
   const mimeType = file.mimetype || 'application/octet-stream'
@@ -145,11 +179,17 @@ export async function saveCandidateAttachment(dbOrConn, candidateId, file) {
 
   // Remove currículos anteriores para manter apenas o mais recente (mesmo padrão de saveCandidatePhoto).
   // Os arquivos antigos são apagados do disco após a resposta de sucesso (cleanupUploadsOnFinish).
-  const oldResumeWhere = 'data_item_id = ? AND data_item_type = 100 AND resume = 1'
-  file.replacedStoredFiles = await listStoredFiles(dbOrConn, oldResumeWhere, [candidateId])
-  // Sem engolir erro: se o DELETE falhar, a operação inteira falha (rollback/500) e o
-  // arquivo antigo não é apagado do disco enquanto a linha dele ainda existir.
-  await dbOrConn.execute(`DELETE FROM attachment WHERE ${oldResumeWhere}`, [candidateId])
+  // Só o currículo gravado pelo portal (na raiz do upload): anexos do RH/OpenCATS (com directory_name) ficam
+  const oldResumeWhere =
+    "data_item_id = ? AND data_item_type = 100 AND resume = 1 AND COALESCE(directory_name, '') = ''"
+  // Candidato criado nesta mesma transação não tem anexo anterior. Pular a busca evita o bloqueio
+  // de intervalo (gap lock) do FOR UPDATE, que fazia cadastros simultâneos entrarem em deadlock.
+  if (!isNewCandidate) {
+    file.replacedStoredFiles = await listStoredFiles(dbOrConn, oldResumeWhere, [candidateId])
+    // Sem engolir erro: se o DELETE falhar, a operação inteira falha (rollback/500) e o
+    // arquivo antigo não é apagado do disco enquanto a linha dele ainda existir.
+    await dbOrConn.execute(`DELETE FROM attachment WHERE ${oldResumeWhere}`, [candidateId])
+  }
 
   const [result] = await dbOrConn.execute(
     `
@@ -180,7 +220,7 @@ export async function saveCandidateAttachment(dbOrConn, candidateId, file) {
  * @param {number} candidateId
  * @param {Express.Multer.File} file
  */
-export async function saveCandidatePhoto(dbOrConn, candidateId, file) {
+export async function saveCandidatePhoto(dbOrConn, candidateId, file, { isNewCandidate = false } = {}) {
   if (!file) return null
 
   const mimeType = file.mimetype || 'image/jpeg'
@@ -189,10 +229,13 @@ export async function saveCandidatePhoto(dbOrConn, candidateId, file) {
   const originalName = file.originalname || file.filename
 
   // Remove fotos anteriores para manter apenas a mais recente (arquivos apagados após o sucesso)
+  // Só a foto de perfil do portal: outras imagens do candidato (documentos do RH, currículo em imagem) ficam
   const oldPhotoWhere =
-    "data_item_id = ? AND data_item_type = 100 AND (title = 'Foto de Perfil' OR content_type LIKE 'image/%')"
-  file.replacedStoredFiles = await listStoredFiles(dbOrConn, oldPhotoWhere, [candidateId])
-  await dbOrConn.execute(`DELETE FROM attachment WHERE ${oldPhotoWhere}`, [candidateId])
+    "data_item_id = ? AND data_item_type = 100 AND title = 'Foto de Perfil' AND resume = 0 AND COALESCE(directory_name, '') = ''"
+  if (!isNewCandidate) {
+    file.replacedStoredFiles = await listStoredFiles(dbOrConn, oldPhotoWhere, [candidateId])
+    await dbOrConn.execute(`DELETE FROM attachment WHERE ${oldPhotoWhere}`, [candidateId])
+  }
 
   const [result] = await dbOrConn.execute(
     `
@@ -316,10 +359,11 @@ export function formatCandidateProfile(c, extras = {}, apps = [], attachments = 
     }
   }
 
-  // Foto de Perfil
-  const photoAtt = attachments.find(
-    (a) => a.title === 'Foto de Perfil' || (a.content_type && a.content_type.startsWith('image/'))
-  )
+  // Foto de Perfil: a do portal; na falta dela, a imagem mais recente que não seja currículo
+  const isImage = (a) => typeof a.content_type === 'string' && a.content_type.startsWith('image/')
+  const photoAtt =
+    attachments.find((a) => a.title === 'Foto de Perfil' && isImage(a) && Number(a.resume) !== 1) ||
+    attachments.find((a) => isImage(a) && Number(a.resume) !== 1)
   const photo_url = photoAtt ? photoUrl(photoAtt.attachment_id) : null
 
   // Currículo / anexo de documento atual (requer sessão para download — ver adminDownloadAttachmentHandler)

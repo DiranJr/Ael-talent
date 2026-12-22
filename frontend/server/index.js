@@ -16,9 +16,10 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import cors from 'cors'
 import express from 'express'
+import { installAsyncErrorHandling, isDbUnavailableError } from './asyncErrors.js'
 import { adminAuthLimiter, applyLimiter, candidateUploadLimiter, lookupLimiter } from './auth/rateLimit.js'
 import { getDb } from './db.js'
-import { sendError } from './helpers.js'
+import { sendError, textFields } from './helpers.js'
 import { logger } from './logger.js'
 // Rotas administrativas (RH) e middleware de autenticação
 import {
@@ -58,7 +59,10 @@ const PORT = process.env.PORT || 3001
 
 // ─── Configuração de Trust Proxy para Nginx ────────────────────
 // Permite que o Express identifique corretamente os IPs de clientes atrás do proxy reverso
-app.set('trust proxy', process.env.TRUST_PROXY ? Number(process.env.TRUST_PROXY) : 1)
+// Número de proxies à frente da API (Nginx = 1). Valor inválido (ex.: "true") cairia em NaN e todos os
+// clientes passariam a dividir o IP do proxy nos limites de requisição: usa 1 nesse caso
+const trustProxyHops = Number.parseInt(process.env.TRUST_PROXY ?? '1', 10)
+app.set('trust proxy', Number.isInteger(trustProxyHops) && trustProxyHops >= 0 ? trustProxyHops : 1)
 
 // ─── Validação de Ambiente no Boot (Fail-Fast) ──────────────────
 // NODE_ENV passa a ser OBRIGATÓRIO em qualquer ambiente: elimina o risco de
@@ -258,7 +262,13 @@ app.get('/api/jobs', jobsHandler)
 app.get('/api/jobs/:id', jobDetailHandler)
 app.get('/api/filters', filtersHandler)
 // Limite antes do upload: envios em excesso nem chegam a gravar arquivo no disco
-app.post('/api/apply', applyLimiter, upload.single('resume'), applyHandler)
+app.post(
+  '/api/apply',
+  applyLimiter,
+  upload.single('resume'),
+  textFields('name', 'email', 'phone', 'joborder_id', 'city', 'state', 'message', 'consent_lgpd'),
+  applyHandler
+)
 
 // ─── Rotas Administrativas (RH) — Protegidas ────────────────────
 // Login Administrativo com Rate Limiting
@@ -322,7 +332,28 @@ const MULTER_ERROR_MESSAGES = {
   LIMIT_FIELD_COUNT: 'O formulário enviado tem campos demais.',
 }
 
-app.use((err, req, res, _next) => {
+app.use((err, req, res, next) => {
+  // Resposta já iniciada: o Express encerra a conexão; não há como enviar outro corpo
+  if (res.headersSent) return next(err)
+
+  // Corpo JSON malformado ou grande demais (express.json): erro do cliente, com mensagem em PT-BR
+  if (err.type === 'entity.parse.failed') {
+    return sendError(res, 'Conteúdo da requisição inválido.', 400)
+  }
+  if (err.type === 'entity.too.large') {
+    return sendError(res, 'O conteúdo enviado excede o tamanho permitido.', 413)
+  }
+
+  // Banco indisponível: 503 para o cliente tentar de novo, sem derrubar o processo
+  if (isDbUnavailableError(err)) {
+    logger.error(`Banco de dados indisponível: ${err.code}`, {
+      requestId: req.id,
+      route: req.originalUrl,
+      method: req.method,
+    })
+    return sendError(res, 'Serviço temporariamente indisponível. Tente novamente em instantes.', 503)
+  }
+
   // Erros de upload (Multer) são erro do cliente (400), não falha interna (500)
   if (err.name === 'MulterError') {
     logger.warn(`Upload rejeitado: ${err.code}`, { requestId: req.id, route: req.originalUrl, method: req.method })
@@ -357,8 +388,22 @@ app.use((err, req, res, _next) => {
     route: req.originalUrl,
     method: req.method,
   })
-  const message = process.env.NODE_ENV === 'production' ? 'Ocorreu um erro interno no servidor.' : err.message
-  return sendError(res, message, err.status || 500)
+  const status = Number.isInteger(err.status) && err.status >= 400 && err.status < 600 ? err.status : 500
+  const message =
+    process.env.NODE_ENV === 'production'
+      ? status < 500
+        ? 'Requisição inválida.'
+        : 'Ocorreu um erro interno no servidor.'
+      : err.message
+  return sendError(res, message, status)
+})
+
+// Toda rota registrada acima encaminha rejeições de handlers async ao tratador de erros
+installAsyncErrorHandling(app._router.stack)
+
+// Rede de segurança: uma promessa rejeitada fora de requisição é registrada sem derrubar a API
+process.on('unhandledRejection', (reason) => {
+  logger.error('Promessa rejeitada sem tratamento', { error: reason instanceof Error ? reason : String(reason) })
 })
 
 // ─── Start ──────────────────────────────────────────────────────
