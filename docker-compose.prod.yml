@@ -3,7 +3,7 @@
 # ==============================================================================
 services:
 
-  # ─── 1. API BACKEND (Node.js 20 / Express) ──────────────────────────────────
+  # ─── 1. API BACKEND (Node.js 22 / Express) ──────────────────────────────────
   api:
     build:
       context: .
@@ -13,6 +13,8 @@ services:
     restart: unless-stopped
     volumes:
       - uploads_data:/app/opencats/upload
+      # Anexos enviados pelo OpenCATS (somente leitura): permite ao RH baixá-los pelo painel
+      - attachments_data:/app/opencats/attachments:ro
     environment:
       - NODE_ENV=production
       - PORT=3001
@@ -27,6 +29,7 @@ services:
       - APP_URL=${APP_URL}
       # Currículos e fotos: precisa ser o caminho do volume uploads_data montado acima
       - UPLOAD_PATH=${UPLOAD_PATH:-/app/opencats/upload}
+      - ATTACHMENTS_PATH=/app/opencats/attachments
       - CORS_ORIGIN=${CORS_ORIGIN:-https://carreiras.aelengenharia.com.br}
       - TRUST_PROXY=${TRUST_PROXY:-1}
       - SMTP_HOST=${SMTP_HOST}

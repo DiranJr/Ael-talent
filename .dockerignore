@@ -1,0 +1,12 @@
+# Contexto de build das imagens (docker/Dockerfile.api e docker/Dockerfile.php).
+# Mantém segredos, backups e artefatos locais fora do daemon Docker, também no builder antigo.
+.git
+**/node_modules
+backups
+**/.env
+**/.env.*
+!**/.env*.example
+**/*.log
+frontend/test-results
+frontend/playwright-report
+frontend/coverage

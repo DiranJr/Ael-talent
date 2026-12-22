@@ -165,9 +165,7 @@ docker logs -f ael_api_prod
 # Reiniciar serviços
 docker compose -f docker-compose.prod.yml restart
 
-# Atualizar versão do código (Deploy Contínuo)
-cd /var/www/ael-talent
-git pull origin main
-cd frontend && npm install && npm run build
-cd .. && docker compose -f docker-compose.prod.yml up -d --build
+# Atualizar versão do código: NÃO use git pull na instalação de produção.
+# Siga docs/ATUALIZACAO-VPS.md (release nova em /opt/ael/releases a partir do tarball do SHA,
+# backup, build e troca somente do serviço api, com rollback documentado).
 ```
