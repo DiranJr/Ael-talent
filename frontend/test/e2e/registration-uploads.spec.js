@@ -31,6 +31,14 @@ function collectErrors(page) {
 async function nextStep(page, step) {
   await page.locator('#next-step-btn').click()
   await expect(page.getByText(`Etapa ${step} de 6`)).toBeVisible({ timeout: 15_000 })
+  // A troca de etapa rola a página até o topo com animação: clicar antes de ela terminar
+  // acerta outro ponto da tela (no WebKit a animação ainda corre aqui). Espera a rolagem parar.
+  await expect
+    .poll(() => page.evaluate(() => new Promise((ok) => {
+      const y = window.scrollY
+      setTimeout(() => ok(window.scrollY === y), 150)
+    })))
+    .toBe(true)
 }
 
 /** Preenche as 6 etapas do formulário; arquivos opcionais */
