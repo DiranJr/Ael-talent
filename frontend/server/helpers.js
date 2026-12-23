@@ -4,6 +4,7 @@
 
 import path from 'path'
 import { educationStatusFor, emptyEducation } from '../src/utils/educationLevels.js'
+import { isNoExperienceDeclared, sanitizeExperiences } from '../src/utils/experiences.js'
 import { signPhotoToken } from './auth/tokens.js'
 
 /** URL assinada da foto de perfil (ver signPhotoToken) */
@@ -357,21 +358,19 @@ export function formatCandidateProfile(c, extras = {}, apps = [], attachments = 
     educations[0] = { ...educations[0], level: opencatsLevel, status: educationStatusFor(opencatsLevel) }
   }
 
+  // Experiência é opcional: sem histórico, a lista fica vazia (nenhum cartão ou dado é inventado)
   let experiences = []
   try {
-    if (extras['Historico Profissional']) experiences = JSON.parse(extras['Historico Profissional'])
+    if (extras['Historico Profissional'])
+      experiences = sanitizeExperiences(JSON.parse(extras['Historico Profissional']))
   } catch {
-    if (extras['Ultimo Cargo'] || c.current_employer) {
-      experiences = [
-        {
-          role: extras['Ultimo Cargo'] || '',
-          company: c.current_employer || '',
-          period: extras['Tempo de Experiencia'] || '',
-          activities: '',
-        },
-      ]
-    }
+    // Histórico ilegível: mostra só o que está gravado de fato (cargo e empresa), sem período inventado.
+    // O cargo desejado não conta como cargo ocupado.
+    const role =
+      extras['Ultimo Cargo'] && extras['Ultimo Cargo'] !== extras['Cargo Desejado'] ? extras['Ultimo Cargo'] : ''
+    experiences = sanitizeExperiences([{ role, company: c.current_employer || '' }])
   }
+  const experienceTime = typeof extras['Tempo de Experiencia'] === 'string' ? extras['Tempo de Experiencia'] : ''
 
   // Foto de Perfil: a do portal; na falta dela, a imagem mais recente que não seja currículo
   const isImage = (a) => typeof a.content_type === 'string' && a.content_type.startsWith('image/')
@@ -401,7 +400,9 @@ export function formatCandidateProfile(c, extras = {}, apps = [], attachments = 
     travel_availability: extras['Disponibilidade para Viagens'] || 'Total (Qualquer região)',
     driver_license: extras['CNH'] || 'Não possui',
     can_relocate: Boolean(c.can_relocate),
-    experience_years: extras['Tempo de Experiencia'] || '1 a 3 anos',
+    // Sem valor padrão: ausência de informação não é "1 a 3 anos" nem "sem experiência"
+    experience_years: experienceTime,
+    no_experience: isNoExperienceDeclared(experienceTime) && experiences.length === 0,
     notes: c.notes || '',
     key_skills: c.key_skills
       ? c.key_skills
@@ -417,7 +418,7 @@ export function formatCandidateProfile(c, extras = {}, apps = [], attachments = 
     date_created: c.date_created,
     date_modified: c.date_modified,
     educations: educations.length ? educations : [emptyEducation()],
-    experiences: experiences.length ? experiences : [{ role: '', company: '', period: '', activities: '' }],
+    experiences,
     extra_fields: extras,
     applications: apps,
     attachments,

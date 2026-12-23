@@ -33,6 +33,7 @@ import {
   educationValidationError,
   emptyEducation,
 } from '../utils/educationLevels.js'
+import { emptyExperience, experienceValidationError, sanitizeExperiences } from '../utils/experiences.js'
 
 // Áreas oficiais de /api/filters, usadas no formulário de perfil
 let interestAreaOptions = []
@@ -607,12 +608,14 @@ function renderPortalDashboard(appEl, cand, departments, jobsList = []) {
   // Formações como vieram do servidor (antes de qualquer edição na tela), para a validação
   let savedEducationsOwner = null
   let savedEducations = []
+  let savedExperiences = []
 
   function renderView() {
     if (!appEl.isConnected) return
     if (savedEducationsOwner !== cand) {
       savedEducationsOwner = cand
       savedEducations = (cand.educations || []).map((e) => ({ level: e?.level, course: e?.course }))
+      savedExperiences = (cand.experiences || []).map((e) => ({ ...e }))
     }
     const apps = cand.applications || []
     const edus = cand.educations || []
@@ -940,8 +943,9 @@ function renderPortalDashboard(appEl, cand, departments, jobsList = []) {
                 </div>
 
                 <div class="form-group">
-                  <label class="form-label">Resumo Profissional (Apresentação / Mini-Bio)</label>
-                  <textarea id="prof-notes" class="form-control" rows="3" style="resize: vertical;">${escHtml(cand.notes)}</textarea>
+                  <label class="form-label" for="prof-notes">Resumo Profissional / Apresentação (opcional)</label>
+                  <textarea id="prof-notes" class="form-control" rows="3" style="resize: vertical;" placeholder="Conte um pouco sobre você, seus pontos fortes e o trabalho que procura. Se busca o primeiro emprego, fale dos seus objetivos.">${escHtml(cand.notes)}</textarea>
+                  <div class="form-hint">Opcional. Para remover o resumo, apague o texto e salve.</div>
                 </div>
 
                 <!-- FORMAÇÕES -->
@@ -1007,12 +1011,25 @@ function renderPortalDashboard(appEl, cand, departments, jobsList = []) {
                 <!-- EXPERIÊNCIAS -->
                 <div style="margin-top: 2rem; border-top: 1px solid var(--ael-line); padding-top: 1.5rem;">
                   <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1rem;">
-                    <strong style="color: var(--ael-ink); font-size: 1rem;">Experiências Profissionais (${exps.length})</strong>
-                    <button type="button" class="btn btn-sm btn-outline" id="prof-add-exp-btn" style="gap: 0.35rem; font-weight: 600;">
+                    <strong style="color: var(--ael-ink); font-size: 1rem;">Experiências Profissionais (${exps.length}) <span style="font-weight: 500; color: var(--ael-muted); font-size: 0.8125rem;">opcional</span></strong>
+                    <button type="button" class="btn btn-sm btn-outline" id="prof-add-exp-btn" style="gap: 0.35rem; font-weight: 600;${cand.no_experience ? ' display: none;' : ''}">
                       <span>+ Adicionar Experiência</span>
                     </button>
                   </div>
 
+                  <div style="display: flex; align-items: flex-start; gap: 0.5rem; margin-bottom: 1rem;">
+                    <input type="checkbox" id="prof-no-experience" data-testid="prof-no-experience" ${cand.no_experience ? 'checked' : ''} style="width: 16px; height: 16px; margin-top: 2px; accent-color: var(--ael-green-base); cursor: pointer;" />
+                    <label for="prof-no-experience" style="font-size: 0.8125rem; color: var(--ael-ink); font-weight: 600; cursor: pointer;">
+                      Não possuo experiência profissional / Busco meu primeiro emprego
+                    </label>
+                  </div>
+
+                  <div id="prof-exps-section" ${cand.no_experience ? 'hidden' : ''}>
+                  ${
+                    exps.length
+                      ? '<p class="form-hint" style="margin: 0 0 0.75rem;">Se informar uma experiência, preencha pelo menos o cargo e a empresa.</p>'
+                      : '<div class="prof-exp-empty" style="font-size: 0.875rem; color: var(--ael-muted); padding: 1rem; border: 1px dashed var(--ael-line); border-radius: var(--ael-radius-md); text-align: center;">Nenhuma experiência profissional informada.</div>'
+                  }
                   <div id="prof-exps-list" style="display: flex; flex-direction: column; gap: 1.25rem;">
                     ${exps
                       .map((exp, idx) => {
@@ -1028,21 +1045,17 @@ function renderPortalDashboard(appEl, cand, departments, jobsList = []) {
                           <span style="font-weight: 700; font-size: 0.8125rem; color: var(--ael-green-base);">
                             Experiência #${idx + 1}
                           </span>
-                          ${
-                            exps.length > 1
-                              ? `<button type="button" class="btn-icon danger prof-del-exp" data-idx="${idx}" title="Remover experiência" style="width: 26px; height: 26px;">✕</button>`
-                              : ''
-                          }
+                          <button type="button" class="btn-icon danger prof-del-exp" data-idx="${idx}" title="Remover experiência" aria-label="Remover experiência #${idx + 1}" style="width: 26px; height: 26px;">✕</button>
                         </div>
 
                         <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem;">
                           <div class="form-group" style="margin-bottom: 0;">
                             <label class="form-label" style="font-size: 0.75rem; margin-bottom: 0.25rem;">Cargo Ocupado</label>
-                            <input type="text" class="form-control p-exp-role" placeholder="Ex: Assistente Adm, Engenheiro..." value="${escAttr(exp.role)}" />
+                            <input type="text" class="form-control p-exp-role" maxlength="150" placeholder="Ex: Assistente Adm, Engenheiro..." value="${escAttr(exp.role)}" />
                           </div>
                           <div class="form-group" style="margin-bottom: 0;">
                             <label class="form-label" style="font-size: 0.75rem; margin-bottom: 0.25rem;">Empresa / Contratante</label>
-                            <input type="text" class="form-control p-exp-comp" placeholder="Ex: Delícia de Minas, A&L..." value="${escAttr(exp.company)}" />
+                            <input type="text" class="form-control p-exp-comp" maxlength="128" placeholder="Ex: Delícia de Minas, A&L..." value="${escAttr(exp.company)}" />
                           </div>
                         </div>
 
@@ -1074,10 +1087,16 @@ function renderPortalDashboard(appEl, cand, departments, jobsList = []) {
                             Trabalho atualmente nesta empresa (Emprego Atual)
                           </label>
                         </div>
+
+                        <div class="form-group" style="margin: 0.75rem 0 0;">
+                          <label class="form-label" style="font-size: 0.75rem; margin-bottom: 0.25rem;">Principais Atividades (opcional)</label>
+                          <textarea rows="2" class="form-control p-exp-activities" maxlength="2000" style="resize: vertical; font-family: inherit;">${escHtml(exp.activities)}</textarea>
+                        </div>
                       </div>
                     `
                       })
                       .join('')}
+                  </div>
                   </div>
                 </div>
 
@@ -1143,23 +1162,23 @@ function renderPortalDashboard(appEl, cand, departments, jobsList = []) {
       })
     }
 
+    const noExp = document.getElementById('prof-no-experience')
+    if (noExp) cand.no_experience = noExp.checked
     const expItems = document.querySelectorAll('.prof-exp-item')
     if (expItems.length) {
+      const previousExperiences = cand.experiences || []
       cand.experiences = Array.from(expItems).map((item) => {
-        const role = item.querySelector('.p-exp-role')?.value || ''
-        const company = item.querySelector('.p-exp-comp')?.value || ''
-        const startDate = item.querySelector('.p-exp-start')?.value || ''
-        const endDate = item.querySelector('.p-exp-end')?.value || ''
-        const isCurrent = item.querySelector('.p-exp-current-cb')?.checked || false
-        const period = buildPeriodFromInputs(startDate, endDate, isCurrent)
+        const dates = keepSavedDates(previousExperiences[Number(item.dataset.idx)], {
+          start_date: item.querySelector('.p-exp-start')?.value || '',
+          end_date: item.querySelector('.p-exp-end')?.value || '',
+          is_current: item.querySelector('.p-exp-current-cb')?.checked || false,
+        })
         return {
-          role,
-          company,
-          start_date: startDate,
-          end_date: endDate,
-          is_current: isCurrent,
-          period,
-          activities: '',
+          role: item.querySelector('.p-exp-role')?.value || '',
+          company: item.querySelector('.p-exp-comp')?.value || '',
+          ...dates,
+          // Atividades são preservadas (antes eram apagadas ao salvar o perfil)
+          activities: item.querySelector('.p-exp-activities')?.value || '',
         }
       })
     }
@@ -1215,15 +1234,13 @@ function renderPortalDashboard(appEl, cand, departments, jobsList = []) {
     document.getElementById('prof-add-exp-btn')?.addEventListener('click', () => {
       saveCurrentProfileForm()
       cand.experiences = cand.experiences || []
-      cand.experiences.push({
-        role: '',
-        company: '',
-        start_date: '',
-        end_date: '',
-        is_current: false,
-        period: '',
-        activities: '',
-      })
+      cand.experiences.push(emptyExperience())
+      renderView()
+    })
+
+    // Primeiro emprego: esconde (sem apagar) as experiências até o candidato salvar
+    document.getElementById('prof-no-experience')?.addEventListener('change', () => {
+      saveCurrentProfileForm()
       renderView()
     })
 
@@ -1277,6 +1294,15 @@ function renderPortalDashboard(appEl, cand, departments, jobsList = []) {
         return
       }
 
+      // Experiência é opcional; só uma experiência começada precisa de cargo e empresa
+      const experienceError = cand.no_experience
+        ? ''
+        : experienceValidationError(cand.experiences, { saved: savedExperiences })
+      if (experienceError) {
+        showToast({ title: 'Atenção', message: experienceError, type: 'error' })
+        return
+      }
+
       const btn = document.getElementById('save-profile-btn')
       btn.disabled = true
       btn.querySelector('span').textContent = 'Salvando...'
@@ -1293,7 +1319,8 @@ function renderPortalDashboard(appEl, cand, departments, jobsList = []) {
       payload.append('desired_role', document.getElementById('prof-desired-role').value.trim())
       payload.append('notes', document.getElementById('prof-notes').value.trim())
       payload.append('educations', JSON.stringify(cand.educations || []))
-      payload.append('experiences', JSON.stringify(cand.experiences || []))
+      payload.append('experiences', JSON.stringify(cand.no_experience ? [] : sanitizeExperiences(cand.experiences)))
+      payload.append('no_experience', cand.no_experience ? '1' : '0')
       payload.append('key_skills', (cand.key_skills || []).join(', '))
       payload.append('consent_lgpd', 'true')
 
@@ -1340,7 +1367,7 @@ function renderPortalDashboard(appEl, cand, departments, jobsList = []) {
           payload.append('desired_role', jobTitle || cand.desired_role || '')
           payload.append('job_id', jobId)
           payload.append('educations', JSON.stringify(cand.educations || []))
-          payload.append('experiences', JSON.stringify(cand.experiences || []))
+          // Experiências não são reenviadas: a candidatura preserva o histórico salvo
           payload.append('key_skills', (cand.key_skills || []).join(', '))
           payload.append('notes', cand.notes || '')
           payload.append('consent_lgpd', 'true')
@@ -1562,6 +1589,30 @@ function parsePeriodForInputs(periodStr, expObj = {}) {
     end_date,
     is_current: isCurrent || (!end_date && Boolean(start_date)),
   }
+}
+
+/**
+ * Datas de uma experiência a partir dos campos do perfil. Se o candidato não mexeu nas
+ * datas, mantém exatamente o que estava gravado (inclusive um período em texto livre de
+ * cadastros antigos), sem inventar mês ou ano.
+ */
+function keepSavedDates(previous, inputs) {
+  if (previous && typeof previous === 'object' && String(previous.period || '').trim()) {
+    const shown = parsePeriodForInputs(previous.period, previous)
+    if (
+      shown.start_date === inputs.start_date &&
+      shown.end_date === inputs.end_date &&
+      shown.is_current === inputs.is_current
+    ) {
+      return {
+        start_date: previous.start_date || '',
+        end_date: previous.end_date || '',
+        is_current: Boolean(previous.is_current),
+        period: previous.period,
+      }
+    }
+  }
+  return { ...inputs, period: buildPeriodFromInputs(inputs.start_date, inputs.end_date, inputs.is_current) }
 }
 
 function buildPeriodFromInputs(startMonth, endMonth, isCurrent) {

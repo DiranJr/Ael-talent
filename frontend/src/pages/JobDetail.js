@@ -304,7 +304,7 @@ export async function renderJobDetail({ id: rawId }, appEl) {
       payload.append('desired_role', job.title || candidateData.desired_role || '')
       payload.append('job_id', id)
       payload.append('educations', JSON.stringify(candidateData.educations || []))
-      payload.append('experiences', JSON.stringify(candidateData.experiences || []))
+      // Experiências não são reenviadas: a candidatura preserva o histórico salvo
       payload.append('key_skills', (candidateData.key_skills || []).join(', '))
       payload.append('notes', candidateData.notes || '')
       payload.append('consent_lgpd', 'true')
