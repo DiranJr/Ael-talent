@@ -59,6 +59,7 @@ test.describe('ETAPA 05/07 — Cadastro real via interface (Banco de Talentos)',
 
     // Etapa 3 — Formação acadêmica
     await page.waitForTimeout(300)
+    await page.selectOption('.edu-level', 'Superior Completo')
     await page.fill('.edu-course', 'Engenharia de Software')
     await page.click('#next-step-btn')
 

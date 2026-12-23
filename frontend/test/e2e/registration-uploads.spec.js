@@ -60,6 +60,7 @@ async function fillRegistration(page, email, { photo, resume } = {}) {
   await expect(page.locator('#tp-interest-area input:checked')).not.toHaveCount(0)
   await page.locator('#tp-desired-role').fill('Técnico de Segurança')
   await nextStep(page, 3)
+  await page.locator('.edu-level').first().selectOption('Técnico Completo')
   await page.locator('.edu-course').first().fill('Segurança do Trabalho')
   await nextStep(page, 4)
   await page.locator('#tp-notes').fill('Perfil fictício de teste automatizado de upload.')

@@ -58,6 +58,7 @@ for (const [device, viewport] of Object.entries({
       await page.locator('#tp-cnh .category-chip', { hasText: 'Categoria D ' }).click()
       await page.locator('#tp-desired-role').fill('Motorista')
       await page.locator('#next-step-btn').click()
+      await page.locator('.edu-level').first().selectOption('Técnico Completo')
       await page.locator('.edu-course').first().fill('Logística')
       await page.locator('#next-step-btn').click()
       await page.locator('#tp-notes').fill('Perfil fictício de teste automatizado.')

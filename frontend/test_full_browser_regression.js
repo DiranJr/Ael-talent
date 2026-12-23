@@ -215,7 +215,7 @@ async function runBrowserRegression() {
     const step3Active = await page.locator('.edu-level').first().isVisible()
     record('Cadastro Candidato', 'Avanço para Etapa 3 (Formação)', true, step3Active, step3Active ? 'PASS' : 'FAIL')
     if (step3Active) {
-      await page.selectOption('.edu-level', { index: 4 })
+      await page.selectOption('.edu-level', 'Superior Completo')
       await page.fill('.edu-course', 'Engenharia de Minas')
       await page.fill('.edu-institution', 'UFPA')
       await page.click('#next-step-btn')
