@@ -17,8 +17,8 @@ import {
 import { educationFilterKeywords, educationFilterValues, sanitizeEducations } from '../../src/utils/educationLevels.js'
 import {
   EXPERIENCE_FILTER_NOT_INFORMED,
-  isNoExperienceDeclared,
   experienceValidationError,
+  isNoExperienceDeclared,
   NO_EXPERIENCE_VALUE,
   parseExperiencesInput,
   parseNoExperienceFlag,

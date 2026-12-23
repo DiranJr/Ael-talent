@@ -4,6 +4,8 @@
 
 import fs from 'fs'
 import path from 'path'
+import { sanitizeEducations } from '../../src/utils/educationLevels.js'
+import { sanitizeExperiences } from '../../src/utils/experiences.js'
 import { getCandidateSessionError } from '../auth/candidateAuth.js'
 import {
   signDownloadToken,
@@ -12,8 +14,6 @@ import {
   verifyDownloadToken,
   verifyPhotoToken,
 } from '../auth/tokens.js'
-import { sanitizeEducations } from '../../src/utils/educationLevels.js'
-import { sanitizeExperiences } from '../../src/utils/experiences.js'
 import { getDb } from '../db.js'
 import {
   formatWhatsAppUrl,
