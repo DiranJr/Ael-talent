@@ -169,6 +169,7 @@ async function fillSteps2to5(page) {
   if (!(await page.locator('#tp-interest-area input:checked').count())) await unchecked.first().click()
   await page.locator('#tp-desired-role').fill('Técnico de Testes')
   await nextStep(page, 3)
+  await page.locator('.edu-level').first().selectOption('Superior Completo')
   await page.locator('.edu-course').first().fill('Engenharia de Testes')
   await nextStep(page, 4)
   await page.locator('#tp-notes').fill('Perfil fictício de teste de compatibilidade.')
@@ -364,8 +365,10 @@ test.describe('Compatibilidade — cadastro e candidatura', () => {
 
     await page.locator('#add-education-btn').click()
     await expect(page.locator('.edu-card')).toHaveCount(2)
+    await page.locator('.edu-level').nth(0).selectOption('Superior Completo')
     await page.locator('.edu-course').nth(0).fill('Engenharia Civil')
     await page.locator('.edu-institution').nth(0).fill('Universidade Fictícia')
+    await page.locator('.edu-level').nth(1).selectOption('Técnico Completo')
     await page.locator('.edu-course').nth(1).fill('Técnico em Mecânica')
     await nextStep(page, 4)
 

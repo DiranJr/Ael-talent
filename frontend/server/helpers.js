@@ -3,6 +3,7 @@
  */
 
 import path from 'path'
+import { educationStatusFor, emptyEducation } from '../src/utils/educationLevels.js'
 import { signPhotoToken } from './auth/tokens.js'
 
 /** URL assinada da foto de perfil (ver signPhotoToken) */
@@ -329,18 +330,31 @@ export function formatCandidateProfile(c, extras = {}, apps = [], attachments = 
   let educations = []
   try {
     if (extras['Formacao Academica']) educations = JSON.parse(extras['Formacao Academica'])
-  } catch {
-    if (extras['Escolaridade'] || extras['Curso']) {
-      educations = [
-        {
-          level: extras['Escolaridade'] || 'Superior Completo',
-          course: extras['Curso'] || '',
-          institution: extras['Instituicao de Ensino'] || '',
-          year: extras['Ano de Conclusao'] || '',
-          status: 'Concluído',
-        },
-      ]
-    }
+  } catch {}
+  if (!Array.isArray(educations)) educations = []
+  // "Escolaridade" é o campo do OpenCATS (o RH pode alterá-lo lá): vale para a
+  // 1ª formação. Sem lista de formações, monta a 1ª a partir dos campos simples.
+  // Nunca inventa um nível: sem informação, a formação fica sem nível escolhido.
+  const opencatsLevel = String(extras['Escolaridade'] ?? '').trim()
+  if (!educations.length && (opencatsLevel || extras['Curso'])) {
+    educations = [
+      {
+        level: opencatsLevel,
+        course: extras['Curso'] || '',
+        institution: extras['Instituicao de Ensino'] || '',
+        year: extras['Ano de Conclusao'] || '',
+        status: educationStatusFor(opencatsLevel),
+      },
+    ]
+  } else if (
+    educations.length &&
+    opencatsLevel &&
+    educations[0] &&
+    typeof educations[0] === 'object' &&
+    educations[0].level !== opencatsLevel
+  ) {
+    // Só na resposta (nada é gravado): situação recalculada para o nível vindo do OpenCATS
+    educations[0] = { ...educations[0], level: opencatsLevel, status: educationStatusFor(opencatsLevel) }
   }
 
   let experiences = []
@@ -402,9 +416,7 @@ export function formatCandidateProfile(c, extras = {}, apps = [], attachments = 
     resume_filename: resumeAtt?.original_filename || null,
     date_created: c.date_created,
     date_modified: c.date_modified,
-    educations: educations.length
-      ? educations
-      : [{ level: 'Superior Completo', course: '', institution: '', year: '', status: 'Concluído' }],
+    educations: educations.length ? educations : [emptyEducation()],
     experiences: experiences.length ? experiences : [{ role: '', company: '', period: '', activities: '' }],
     extra_fields: extras,
     applications: apps,

@@ -26,6 +26,13 @@ import {
 import { showToast } from '../components/Toast.js'
 import { navigate } from '../router.js'
 import { parseCnh, parseList, serializeList } from '../utils/categories.js'
+import {
+  educationCourseLabel,
+  educationOptionsHtml,
+  educationStatusFor,
+  educationValidationError,
+  emptyEducation,
+} from '../utils/educationLevels.js'
 
 // Áreas oficiais de /api/filters, usadas no formulário de perfil
 let interestAreaOptions = []
@@ -597,8 +604,16 @@ function renderPortalDashboard(appEl, cand, departments, jobsList = []) {
 
   let activeTab = 'candidaturas' // 'candidaturas' ou 'perfil'
 
+  // Formações como vieram do servidor (antes de qualquer edição na tela), para a validação
+  let savedEducationsOwner = null
+  let savedEducations = []
+
   function renderView() {
     if (!appEl.isConnected) return
+    if (savedEducationsOwner !== cand) {
+      savedEducationsOwner = cand
+      savedEducations = (cand.educations || []).map((e) => ({ level: e?.level, course: e?.course }))
+    }
     const apps = cand.applications || []
     const edus = cand.educations || []
     const exps = cand.experiences || []
@@ -962,19 +977,12 @@ function renderPortalDashboard(appEl, cand, departments, jobsList = []) {
                         <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem;">
                           <div class="form-group" style="margin-bottom: 0;">
                             <label class="form-label" style="font-size: 0.75rem; margin-bottom: 0.25rem;">Nível de Escolaridade</label>
-                            <select class="form-control p-edu-level">
-                              <option value="Superior Completo" ${e.level === 'Superior Completo' ? 'selected' : ''}>Superior Completo</option>
-                              <option value="Superior Cursando" ${e.level === 'Superior Cursando' ? 'selected' : ''}>Superior Cursando</option>
-                              <option value="Pós-Graduação / Especialização" ${e.level === 'Pós-Graduação / Especialização' ? 'selected' : ''}>Pós-Graduação / Especialização</option>
-                              <option value="Mestrado / Doutorado" ${e.level === 'Mestrado / Doutorado' ? 'selected' : ''}>Mestrado / Doutorado</option>
-                              <option value="Técnico Completo" ${e.level === 'Técnico Completo' ? 'selected' : ''}>Técnico Completo</option>
-                              <option value="Técnico Cursando" ${e.level === 'Técnico Cursando' ? 'selected' : ''}>Técnico Cursando</option>
-                              <option value="Ensino Médio Completo" ${e.level === 'Ensino Médio Completo' ? 'selected' : ''}>Ensino Médio Completo</option>
-                              <option value="Ensino Fundamental" ${e.level === 'Ensino Fundamental' ? 'selected' : ''}>Ensino Fundamental</option>
+                            <select class="form-control p-edu-level" data-testid="p-edu-level-${idx}">
+                              ${educationOptionsHtml(e.level)}
                             </select>
                           </div>
                           <div class="form-group" style="margin-bottom: 0;">
-                            <label class="form-label" style="font-size: 0.75rem; margin-bottom: 0.25rem;">Curso / Área de Estudo</label>
+                            <label class="form-label p-edu-course-label" style="font-size: 0.75rem; margin-bottom: 0.25rem;">${educationCourseLabel(e.level)}</label>
                             <input type="text" class="form-control p-edu-course" placeholder="Ex: Contabilidade, Engenharia..." value="${escAttr(e.course)}" />
                           </div>
                         </div>
@@ -985,7 +993,7 @@ function renderPortalDashboard(appEl, cand, departments, jobsList = []) {
                             <input type="text" class="form-control p-edu-inst" placeholder="Ex: Uniasselvi, UFPA, PUC..." value="${escAttr(e.institution)}" />
                           </div>
                           <div class="form-group" style="margin-bottom: 0;">
-                            <label class="form-label" style="font-size: 0.75rem; margin-bottom: 0.25rem;">Conclusão / Previsão 📅</label>
+                            <label class="form-label" style="font-size: 0.75rem; margin-bottom: 0.25rem;">Conclusão / Previsão (opcional) 📅</label>
                             <input type="month" class="form-control p-edu-year" value="${escAttr(normalizeMonthForInput(e.year))}" />
                           </div>
                         </div>
@@ -1123,12 +1131,14 @@ function renderPortalDashboard(appEl, cand, departments, jobsList = []) {
       cand.educations = Array.from(eduItems).map((item) => {
         const rawYear = item.querySelector('.p-edu-year')?.value || ''
         const yearFmt = formatMonthForDisplay(rawYear) || rawYear
+        const level = item.querySelector('.p-edu-level')?.value || ''
+        const previous = (cand.educations || [])[Number(item.dataset.idx)] || {}
         return {
-          level: item.querySelector('.p-edu-level')?.value || 'Superior Completo',
+          level,
           course: item.querySelector('.p-edu-course')?.value || '',
           institution: item.querySelector('.p-edu-inst')?.value || '',
           year: yearFmt,
-          status: 'Concluído',
+          status: educationStatusFor(level, previous.status),
         }
       })
     }
@@ -1175,17 +1185,20 @@ function renderPortalDashboard(appEl, cand, departments, jobsList = []) {
       renderView()
     })
 
+    // Nível de escolaridade: curso obrigatório só para técnico, superior e pós
+    document.querySelectorAll('.prof-edu-item .p-edu-level').forEach((select) => {
+      select.addEventListener('change', () => {
+        const item = select.closest('.prof-edu-item')
+        const label = item?.querySelector('.p-edu-course-label')
+        if (label) label.textContent = educationCourseLabel(select.value)
+      })
+    })
+
     // Adicionar formação
     document.getElementById('prof-add-edu-btn')?.addEventListener('click', () => {
       saveCurrentProfileForm()
       cand.educations = cand.educations || []
-      cand.educations.push({
-        level: 'Superior Completo',
-        course: '',
-        institution: '',
-        year: '',
-        status: 'Concluído',
-      })
+      cand.educations.push(emptyEducation())
       renderView()
     })
 
@@ -1255,6 +1268,12 @@ function renderPortalDashboard(appEl, cand, departments, jobsList = []) {
         const message = 'Selecione pelo menos uma área de interesse.'
         setCategoryPickerError('prof-area', message)
         showToast({ title: 'Atenção', message, type: 'error' })
+        return
+      }
+
+      const educationError = educationValidationError(cand.educations, { allowBlank: true, saved: savedEducations })
+      if (educationError) {
+        showToast({ title: 'Atenção', message: educationError, type: 'error' })
         return
       }
 

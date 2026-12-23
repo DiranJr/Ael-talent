@@ -101,7 +101,7 @@ jobs:
       - name: Instalar Dependências
         run: npm ci
 
-      - name: Inicializar Schema OpenCATS e aplicar migrações 001 a 007
+      - name: Inicializar Schema OpenCATS e aplicar migrações 001 a 008
         run: |
           set -euo pipefail
           for f in \
@@ -114,13 +114,16 @@ jobs:
             ../scripts/005_unique_candidate_email.sql \
             ../scripts/006_admin_session_revocation.sql \
             ../scripts/007_extra_fields_multivalor.sql \
+            ../scripts/008_escolaridade_niveis_basicos.sql \
+            ../scripts/008_escolaridade_niveis_basicos.sql \
             test/fixtures/ci_seed.sql; do
             echo "::group::$f"
             mysql --default-character-set=utf8mb4 -h "$DB_HOST" -P "$DB_PORT" -u "$DB_USER" -p"$DB_PASS" "$DB_NAME" < "$f"
             echo "::endgroup::"
           done
           # As migrações precisam ter deixado o banco no estado esperado pela API
-          mysql -h "$DB_HOST" -P "$DB_PORT" -u "$DB_USER" -p"$DB_PASS" "$DB_NAME" -N -e "
+          # (a 008 roda 2 vezes acima para provar que é idempotente: 10 níveis, sem repetição)
+          mysql --default-character-set=utf8mb4 -h "$DB_HOST" -P "$DB_PORT" -u "$DB_USER" -p"$DB_PASS" "$DB_NAME" -N -e "
             SELECT COUNT(*) FROM information_schema.COLUMNS
               WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'user' AND COLUMN_NAME IN ('is_active', 'credentials_changed_at');
             SELECT COUNT(*) FROM information_schema.STATISTICS
@@ -129,8 +132,12 @@ jobs:
               WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'ael_admin_session_revocation';
             SELECT COUNT(*) FROM extra_field_settings
               WHERE data_item_type = 100 AND field_name IN ('Area de Interesse', 'CNH') AND extra_field_type = 1;
+            SELECT CONCAT_WS(' ', LENGTH(extra_field_options) - LENGTH(REPLACE(extra_field_options, ',', '')) + 1,
+                   FIND_IN_SET('Ensino+Fundamental+Incompleto', extra_field_options),
+                   FIND_IN_SET('Ensino+Fundamental+Completo', extra_field_options))
+              FROM extra_field_settings WHERE data_item_type = 100 AND field_name = 'Escolaridade';
             SELECT access_level FROM user WHERE user_name = 'admin';" | tr '\n' ' ' | tee /tmp/schema_check
-          test "$(cat /tmp/schema_check)" = "2 1 1 2 900 "
+          test "$(cat /tmp/schema_check)" = "2 1 1 2 10 1 2 900 "
 
       - name: Build de produção do frontend (servido pela API nos testes E2E)
         run: npm run build

@@ -56,6 +56,7 @@ test.describe('STAGING — Jornada do candidato via proxy real', () => {
     await page.fill('#tp-desired-role', 'Teste de Staging')
     await page.click('#next-step-btn')
     await page.waitForTimeout(300)
+    await page.selectOption('.edu-level', 'Superior Completo')
     await page.fill('.edu-course', 'Engenharia')
     await page.click('#next-step-btn')
     await page.waitForTimeout(300)
