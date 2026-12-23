@@ -11,7 +11,8 @@ porque o único workflow, `.github/workflows/ci.yml`, apenas testa.
 
 - A instalação não usa Git. As releases são preparadas em `/opt/ael/releases`, a
   configuração fica em `.env.production` e os volumes Docker são persistentes.
-- A produção roda o SHA `417da0e98d220458a254ba8f339ac50497b4c9ff`.
+- A produção roda o SHA gravado em `REVISION` na release atual (`$CUR/REVISION`, etapa 1).
+  Se a instalação ainda não veio deste procedimento, é `417da0e98d220458a254ba8f339ac50497b4c9ff`.
 - Os containers são `ael_api_prod`, `ael_db_prod` e `ael_web_prod`, criados pelo
   `docker-compose.prod.yml`.
 - Os volumes têm nome fixo no compose: `ael_mariadb_data`, `ael_uploads_data` e
@@ -21,9 +22,21 @@ porque o único workflow, `.github/workflows/ci.yml`, apenas testa.
   tenta criar um segundo `ael_api_prod` e falha com *"container name already in use"*.
   Por isso todos os comandos usam `-p "$PROJ"`, o nome de projeto descoberto na etapa 1.
 
-**O que esta versão muda na produção** (hotfix de upload + auditoria de regressão)
+**O que esta versão muda na produção** (níveis básicos de escolaridade)
 
-- **Sem migração nova.** Só confira as 004 a 007 (etapa 1).
+- **Migração 008 (recomendada, só configuração):** acrescenta Ensino Fundamental Incompleto,
+  Ensino Fundamental Completo e Ensino Médio Incompleto à lista "Escolaridade" do OpenCATS
+  (`extra_field_settings`). Não lê nem altera a escolaridade dos candidatos. É idempotente e
+  funciona com a versão anterior, então pode ser aplicada antes da troca da API (etapa 4).
+- **API e frontend (`dist`):** os níveis básicos no cadastro, na candidatura, no perfil do
+  candidato e no painel do RH (exibição e filtro), com a mesma lista em todas as telas.
+  Curso não é exigido para Ensino Fundamental e Médio; data de conclusão nunca é exigida;
+  nenhum nível vem pré-selecionado. Valores já gravados continuam como estão.
+- **Compose e Nginx:** nada muda em relação à b7bb0ee.
+
+**Se a produção ainda roda a 417da0e**, esta release também leva o hotfix anterior
+(upload + auditoria de regressão):
+
 - **API:** foto e currículo aceitos no mesmo envio do cadastro, além das correções da auditoria.
 - **Frontend (`dist`):** Primeiro Acesso por código, validação do currículo antes do envio,
   aviso de vaga encerrada e sessão expirada.
@@ -60,7 +73,7 @@ porque o único workflow, `.github/workflows/ci.yml`, apenas testa.
 | 1 | Descoberta e conferências | Não |
 | 2 | Preparar a release nova | Não |
 | 3 | Backup completo | Não |
-| 4 | Migrações, se faltarem | Não (são idempotentes e compatíveis com a 417da0e) |
+| 4 | Migrações, se faltarem | Não (são idempotentes e compatíveis com a versão anterior) |
 | 5 | Build do frontend e da imagem | Não |
 | 6 | Trocar só a API | cerca de 20 s na API |
 | 7 | Atualizar o `dist` servido pelo Nginx | Não |
@@ -75,7 +88,7 @@ porque o único workflow, `.github/workflows/ci.yml`, apenas testa.
 set -u
 NEW_SHA=<SHA de 40 caracteres da main aprovado no CI>
 SHA7=${NEW_SHA:0:7}
-PREV_SHA=417da0e98d220458a254ba8f339ac50497b4c9ff
+# PREV_SHA (versão em produção) é definido na etapa 1, a partir da release atual
 REL_ROOT=/opt/ael/releases
 NEW="$REL_ROOT/$(date +%Y%m%d)-$SHA7"
 LOGDIR=~/ael-deploy-$SHA7; mkdir -p "$LOGDIR"
@@ -102,8 +115,10 @@ CUR_ENV=$(docker inspect -f '{{index .Config.Labels "com.docker.compose.project.
 [ -n "$CUR_ENV" ] || CUR_ENV="$CUR/.env.production"   # rótulo ausente em versões antigas do compose
 CUR_IMG_ID=$(docker inspect -f '{{.Image}}' ael_api_prod)
 WEB_SRC=$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/var/www/html"}}{{.Source}}{{end}}{{end}}' ael_web_prod)
-printf 'PROJ=%s\nCUR=%s\nCUR_COMPOSE=%s\nCUR_ENV=%s\nCUR_IMG_ID=%s\nWEB_SRC=%s\n' \
-  "$PROJ" "$CUR" "$CUR_COMPOSE" "$CUR_ENV" "$CUR_IMG_ID" "$WEB_SRC" | tee "$LOGDIR/01-vars.txt"
+# Versão em produção: REVISION da release atual; sem ele, a instalação anterior às releases
+PREV_SHA=$(cat "$CUR/REVISION" 2>/dev/null || echo 417da0e98d220458a254ba8f339ac50497b4c9ff)
+printf 'PROJ=%s\nCUR=%s\nCUR_COMPOSE=%s\nCUR_ENV=%s\nCUR_IMG_ID=%s\nWEB_SRC=%s\nPREV_SHA=%s\n' \
+  "$PROJ" "$CUR" "$CUR_COMPOSE" "$CUR_ENV" "$CUR_IMG_ID" "$WEB_SRC" "$PREV_SHA" | tee "$LOGDIR/01-vars.txt"
 ls -l "$CUR_ENV" "$CUR_COMPOSE"; ls -1dt "$REL_ROOT"/* | head
 ```
 
@@ -154,6 +169,7 @@ SELECT COUNT(*) AS m004 FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DAT
 SELECT COUNT(*) AS m005 FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND INDEX_NAME = 'idx_candidate_email1_unique';
 SELECT COUNT(*) AS m006 FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'ael_admin_session_revocation';
 SELECT field_name, extra_field_type AS m007 FROM extra_field_settings WHERE data_item_type = 100 AND field_name IN ('Area de Interesse','CNH');
+SELECT FIND_IN_SET('Ensino+Fundamental+Incompleto', extra_field_options) AS m008, extra_field_type, extra_field_options FROM extra_field_settings WHERE data_item_type = 100 AND field_name = 'Escolaridade';
 SQL
 ```
 
@@ -169,8 +185,14 @@ SQL
 As vagas listadas **saem do portal** depois da troca da API. Se alguma deve continuar visível,
 reexiba-a no OpenCATS (é uma decisão sua; o painel do portal recusa publicar vaga oculta).
 
-Esperado nas migrações: `m004=2`, `m005=1`, `m006=1` e `m007=1` nas duas linhas. Como a 417da0e já roda,
-as 006 e 007 provavelmente já foram aplicadas. Anote o resultado para a etapa 4.
+Esperado nas migrações: `m004=2`, `m005=1`, `m006=1` e `m007=1` nas duas linhas. Como a versão em
+produção já roda, as 006 e 007 provavelmente já foram aplicadas. Antes da 008, `m008=0`. Anote o
+resultado para a etapa 4.
+
+Confira também `extra_field_options` de "Escolaridade". A 008 não duplica um nível que já
+exista, nem quando a tela de configuração do OpenCATS o gravou codificado (`Ensino+M%C3%A9dio+Completo`).
+Se a lista tiver outro formato inesperado (por exemplo, `Ensino Médio Completo` com espaços em vez
+de `+`), não aplique a 008 e inclua os três níveis novos pela própria tela do OpenCATS.
 
 ## 2. Preparar a release nova (não afeta produção)
 
@@ -186,6 +208,8 @@ sudo cmp "$CUR_ENV" "$NEW/.env.production" && echo ENV_IDENTICO
 ls "$NEW"/docker-compose.prod.yml "$NEW"/docker/Dockerfile.api "$NEW"/scripts/backup-production.sh
 grep -c talentPoolRegistrationUpload "$NEW/frontend/server/upload.js"   # marca do hotfix de upload: >= 1
 grep -c installAsyncErrorHandling "$NEW/frontend/server/index.js"       # marca da auditoria: >= 1
+grep -c "Ensino Fundamental Incompleto" "$NEW/frontend/src/utils/educationLevels.js"   # marca da escolaridade: >= 1
+ls "$NEW/scripts/008_escolaridade_niveis_basicos.sql"
 ```
 
 O repositório é público, então o `curl` não precisa de token. Sem saída para a internet na VPS,
@@ -212,8 +236,9 @@ diff -u "$CUR_COMPOSE" "$NEW/docker-compose.prod.yml" | tee "$LOGDIR/02-compose.
 - o `diff` mostrar uma alteração local do compose antigo que você precisa manter.
   Nesse caso, reaplique-a no compose da release antes de seguir.
 
-No `diff`, o esperado para esta versão são só três mudanças no serviço `api`: o volume
-`attachments_data:/app/opencats/attachments:ro`, a variável `ATTACHMENTS_PATH` e o comentário "Node.js 22".
+No `diff`, o esperado é: **nenhuma diferença** se a produção já roda a b7bb0ee; se ainda roda a
+417da0e, só três mudanças no serviço `api`: o volume `attachments_data:/app/opencats/attachments:ro`,
+a variável `ATTACHMENTS_PATH` e o comentário "Node.js 22".
 
 ## 3. Backup completo (não afeta produção)
 
@@ -247,17 +272,21 @@ Copie `$B` para fora da VPS antes de seguir. É o backup off-site.
 
 ## 4. Migrações, somente se faltarem (não afeta produção)
 
-Este hotfix não traz migração nova. Aplique só o que a etapa 1 mostrou como ausente.
-As duas migrações são idempotentes e funcionam com a 417da0e.
+Aplique só o que a etapa 1 mostrou como ausente. As migrações são idempotentes e funcionam
+com a versão anterior.
 
 ```bash
 # somente se m006 = 0 (obrigatória: sem ela o painel do RH responde 503)
 eval "$DBX" < "$NEW/scripts/006_admin_session_revocation.sql"
 # somente se m007 != 1 em alguma linha (recomendada)
 eval "$DBX" < "$NEW/scripts/007_extra_fields_multivalor.sql"
+# somente se m008 = 0 e a lista não tiver itens codificados (recomendada; só configuração)
+eval "$DBX" < "$NEW/scripts/008_escolaridade_niveis_basicos.sql" | tee "$LOGDIR/04-m008.txt"
 ```
 
-Repita a consulta da etapa 1. **Pare se:** `m004` for diferente de 2 ou `m005` for
+Repita a consulta da etapa 1. Depois da 008, `m008=1` e a lista começa por Ensino Fundamental
+Incompleto, Ensino Fundamental Completo, Ensino Médio Incompleto e Ensino Médio Completo, sem
+itens repetidos. **Pare se:** `m004` for diferente de 2 ou `m005` for
 diferente de 1. Nesse caso, avalie a situação, porque a 005 falha quando há e-mails
 duplicados.
 
@@ -370,6 +399,13 @@ A versão antiga respondia *"Envie apenas um arquivo por vez."*.
 - no painel do RH: login, abrir um candidato recente, a foto aparece e o currículo
   abre (o botão abre o currículo, não a foto); abrir um candidato com anexo enviado pelo
   OpenCATS e baixar o anexo; o histórico do candidato aparece; logout sem tela branca;
+- no cadastro do Banco de Talentos, etapa 3: o nível começa em "Selecione o nível..." e a lista
+  tem Ensino Fundamental Incompleto, Ensino Fundamental Completo, Ensino Médio Incompleto e
+  Ensino Médio Completo antes dos níveis técnico, superior e pós. Não é preciso concluir o cadastro;
+- no painel do RH, Banco de Talentos: o filtro de escolaridade tem "Por grupo" e "Nível específico",
+  e filtrar por "Ensino Médio (todos)" responde sem erro;
+- no OpenCATS, na edição de um candidato fictício (ou só abrindo a tela, sem salvar), a lista
+  "Escolaridade" mostra os níveis novos;
 - no portal do candidato: login e logout. Em "Primeiro acesso?" aparece só o campo de
   e-mail e o botão "Enviar Código de Acesso". Não envie, para não gerar e-mail real.
 
@@ -379,14 +415,15 @@ A versão antiga respondia *"Envie apenas um arquivo por vez."*.
 echo "$(date -Is) $NEW_SHA $NEW backup=$B" | sudo tee -a "$REL_ROOT/DEPLOYS.log"
 ```
 
-Mantenha `$CUR`, `WEB_SRC`, `$B` e a imagem `ael-talent-api:rollback-417da0e` por pelo
+Mantenha `$CUR`, `WEB_SRC`, `$B` e a imagem `ael-talent-api:rollback-${PREV_SHA:0:7}` por pelo
 menos 7 dias.
 
 ## 9. Rollback para a release anterior
 
-Use quando a etapa 6, 7 ou 8 falhar. **O banco não precisa voltar:** esta versão não
-tem migração, e a 006/007 são compatíveis com a 417da0e. O compose da instalação atual
-(`$CUR_COMPOSE`) não tem a montagem de anexos, então o rollback a remove junto.
+Use quando a etapa 6, 7 ou 8 falhar. **O banco não precisa voltar:** a 006, a 007 e a 008 são
+compatíveis com as versões anteriores (a 008 só acrescenta itens à lista do OpenCATS; a
+reversão opcional está no cabeçalho do arquivo). Se a versão anterior for a 417da0e, o compose
+dela (`$CUR_COMPOSE`) não tem a montagem de anexos, e o rollback a remove junto.
 
 ```bash
 docker tag "ael-talent-api:rollback-${PREV_SHA:0:7}" ael-talent-api:1.0.0
@@ -403,7 +440,7 @@ T=$(mktemp -d); sudo tar -xzf "$B/frontend_dist.tar.gz" -C "$T"
 sudo rsync -a "$T/$(basename "$DIST_ROOT")/" "$DIST_ROOT/"   # sem --delete: os chunks novos ficam, sem efeito
 ```
 
-Se `ael-talent-api:rollback-417da0e` tiver sumido, carregue a imagem do backup:
+Se `ael-talent-api:rollback-${PREV_SHA:0:7}` tiver sumido, carregue a imagem do backup:
 `gunzip -c "$B/api_image.tar.gz" | docker load` e depois
 `docker tag "$CUR_IMG_ID" ael-talent-api:1.0.0`.
 
