@@ -16,6 +16,7 @@ import { bindAdminLayoutEvents, renderAdminLayout, renderAdminLoadError } from '
 import { showToast } from '../../components/Toast.js'
 import { pickResumeAttachment } from '../../utils/attachments.js'
 import { parseList } from '../../utils/categories.js'
+import { describeEducationLevel, educationFilterOptionsHtml } from '../../utils/educationLevels.js'
 
 export async function renderAdminTalentPool(params, appEl) {
   // Renderiza Skeleton imediato
@@ -89,13 +90,9 @@ export async function renderAdminTalentPool(params, appEl) {
         </div>
 
         <!-- Filtro por Escolaridade -->
-        <div style="width: 180px;">
-          <select id="tp-filter-edu" class="form-control" style="padding: 0.5rem 0.75rem; font-size: 0.875rem;">
-            <option value="">Toda Escolaridade</option>
-            <option value="Ensino Médio">Ensino Médio</option>
-            <option value="Técnico">Técnico</option>
-            <option value="Superior">Superior</option>
-            <option value="Pós-Graduação">Pós-Graduação / MBA</option>
+        <div style="width: 220px;">
+          <select id="tp-filter-edu" class="form-control" style="padding: 0.5rem 0.75rem; font-size: 0.875rem;" aria-label="Filtrar por escolaridade">
+            ${educationFilterOptionsHtml()}
           </select>
         </div>
       </div>
@@ -260,7 +257,7 @@ function renderCandidatesRows(candidates) {
             ${escHtml(c.experience_years || 'Sem exp.')}
           </div>
           <div style="font-size: 0.75rem; color: var(--ael-muted);">
-            ${escHtml(c.education_level || 'Médio')}
+            ${escHtml(describeEducationLevel(c.education_level))}
           </div>
         </td>
 
@@ -564,7 +561,7 @@ function renderCandidateDetailHtml(c) {
       <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem;">
         <div><strong>Área de Interesse:</strong> ${escHtml(ex['Area de Interesse'] || 'Geral')}</div>
         <div><strong>Cargo Desejado:</strong> ${escHtml(ex['Cargo Desejado'] || 'Não informado')}</div>
-        <div><strong>Escolaridade:</strong> ${escHtml(ex['Escolaridade'] || 'Médio')}</div>
+        <div><strong>Escolaridade:</strong> ${escHtml(describeEducationLevel(ex['Escolaridade']))}</div>
         <div><strong>Tempo Experiência:</strong> ${escHtml(ex['Tempo de Experiencia'] || 'Não informado')}</div>
         <div><strong>Curso:</strong> ${escHtml(ex['Curso'] || 'Não informado')}</div>
         <div><strong>Instituição:</strong> ${escHtml(ex['Instituicao de Ensino'] || 'Não informada')}</div>

@@ -14,6 +14,7 @@ import {
   parseList,
   serializeList,
 } from '../../src/utils/categories.js'
+import { educationFilterKeywords, educationFilterValues, sanitizeEducations } from '../../src/utils/educationLevels.js'
 import { candidateAuth, getCandidateSessionError } from '../auth/candidateAuth.js'
 import { dummyPasswordVerify, hashPassword, validatePasswordPolicy, verifyPassword } from '../auth/password.js'
 import {
@@ -754,9 +755,7 @@ router.post(
       if (req.body.educations) {
         try {
           const raw = typeof req.body.educations === 'string' ? JSON.parse(req.body.educations) : req.body.educations
-          if (Array.isArray(raw)) {
-            educationsList = raw.slice(0, 20)
-          }
+          educationsList = sanitizeEducations(raw)
         } catch (e) {
           console.warn('Erro ao parsear educations:', e.message)
         }
@@ -1277,15 +1276,26 @@ router.get('/candidates', adminAuth, async (req, res) => {
       params.push(`%${experience.trim()}%`)
     }
 
-    if (education?.trim()) {
+    if (typeof education === 'string' && education.trim()) {
+      // Grupos e níveis da configuração única (inclui os valores antigos equivalentes);
+      // texto livre (valores digitados no OpenCATS) segue a busca por trecho.
+      const levels = educationFilterValues(education)
+      // Filtro por grupo também acha textos livres pelo trecho (ex.: "Ensino Superior Completo")
+      const keywords = levels ? educationFilterKeywords(education) : []
+      const like = (text) => `%${text.replace(/[\\%_]/g, '\\$&')}%`
+      const conditions = levels
+        ? [`TRIM(ef_edu.value) IN (${levels.map(() => '?').join(', ')})`, ...keywords.map(() => 'ef_edu.value LIKE ?')]
+        : ['ef_edu.value LIKE ?']
+      const match = `(${conditions.join(' OR ')})`
       whereClauses.push(`EXISTS (
         SELECT 1 FROM extra_field ef_edu
         WHERE ef_edu.data_item_id = c.candidate_id
           AND ef_edu.data_item_type = 100
           AND ef_edu.field_name = 'Escolaridade'
-          AND ef_edu.value LIKE ?
+          AND ${match}
       )`)
-      params.push(`%${education.trim()}%`)
+      if (levels) params.push(...levels, ...keywords.map(like))
+      else params.push(like(education.trim()))
     }
 
     const whereSql = whereClauses.length > 0 ? `WHERE ${whereClauses.join(' AND ')}` : ''

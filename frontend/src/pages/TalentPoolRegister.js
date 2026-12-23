@@ -26,6 +26,15 @@ import {
 } from '../components/CategoryPicker.js'
 import { showToast } from '../components/Toast.js'
 import { CNH_NONE, parseCnh, parseList, serializeList } from '../utils/categories.js'
+import {
+  educationCourseLabel as courseLabel,
+  describeEducationLevel,
+  educationOptionsHtml,
+  educationRequiresCourse,
+  educationStatusFor,
+  educationValidationError as educationStepError,
+  emptyEducation,
+} from '../utils/educationLevels.js'
 import { parseJobId } from '../utils/jobs.js'
 import { validateResumeFile } from '../utils/uploadValidation.js'
 
@@ -112,9 +121,7 @@ export async function renderTalentPoolRegister(params, appEl) {
     travel_availability: loggedInCandidate?.travel_availability || 'Total (Qualquer região)',
     driver_license: serializeList(parseCnh(loggedInCandidate?.driver_license)) || CNH_NONE,
     can_relocate: loggedInCandidate?.can_relocate ? '1' : '0',
-    educations: loggedInCandidate?.educations?.length
-      ? loggedInCandidate.educations
-      : [{ level: 'Superior Completo', course: '', institution: '', year: '', status: 'Concluído' }],
+    educations: loggedInCandidate?.educations?.length ? loggedInCandidate.educations : [emptyEducation()],
     experiences: loggedInCandidate?.experiences?.length
       ? loggedInCandidate.experiences
       : [{ role: '', company: '', start_date: '', end_date: '', is_current: false, period: '', activities: '' }],
@@ -628,20 +635,14 @@ export async function renderTalentPoolRegister(params, appEl) {
                 <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 1rem;">
                   <div class="form-group">
                     <label class="form-label">Nível de Escolaridade *</label>
-                    <select class="form-control edu-level" required>
-                      <option value="Ensino Médio Completo" ${edu.level === 'Ensino Médio Completo' ? 'selected' : ''}>Ensino Médio Completo</option>
-                      <option value="Técnico em Andamento" ${edu.level === 'Técnico em Andamento' ? 'selected' : ''}>Curso Técnico (em andamento)</option>
-                      <option value="Técnico Completo" ${edu.level === 'Técnico Completo' ? 'selected' : ''}>Curso Técnico (completo)</option>
-                      <option value="Superior em Andamento" ${edu.level === 'Superior em Andamento' ? 'selected' : ''}>Ensino Superior (em andamento)</option>
-                      <option value="Superior Completo" ${edu.level === 'Superior Completo' ? 'selected' : ''}>Ensino Superior (completo / graduação)</option>
-                      <option value="Pós-Graduação / MBA" ${edu.level?.includes('Pós') ? 'selected' : ''}>Pós-Graduação / MBA / Especialização</option>
-                      <option value="Mestrado / Doutorado" ${edu.level?.includes('Mestrado') ? 'selected' : ''}>Mestrado / Doutorado</option>
+                    <select class="form-control edu-level" data-testid="edu-level-${idx}" required>
+                      ${educationOptionsHtml(edu.level)}
                     </select>
                   </div>
 
                   <div class="form-group">
-                    <label class="form-label">Curso / Área de Formação *</label>
-                    <input type="text" class="form-control edu-course" placeholder="Ex: Engenharia Civil, Mineração, Administração..." value="${escAttr(edu.course)}" required />
+                    <label class="form-label edu-course-label">${courseLabel(edu.level)}</label>
+                    <input type="text" class="form-control edu-course" placeholder="Ex: Engenharia Civil, Mineração, Administração..." value="${escAttr(edu.course)}" ${educationRequiresCourse(edu.level) ? 'required' : ''} />
                   </div>
                 </div>
 
@@ -651,7 +652,7 @@ export async function renderTalentPoolRegister(params, appEl) {
                     <input type="text" class="form-control edu-institution" placeholder="Ex: SENAI, IFPA, UFPA, PUC, Estácio..." value="${escAttr(edu.institution)}" />
                   </div>
                   <div class="form-group" style="margin-bottom: 0;">
-                    <label class="form-label">Ano de Conclusão / Previsão 📅</label>
+                    <label class="form-label">Ano de Conclusão / Previsão (opcional) 📅</label>
                     <input type="month" class="form-control edu-year" value="${escAttr(normalizeMonthForInput(edu.year))}" />
                   </div>
                 </div>
@@ -844,7 +845,7 @@ export async function renderTalentPoolRegister(params, appEl) {
             <div style="font-size: 0.8125rem; border-top: 1px solid rgba(0,91,58,0.1); padding-top: 0.75rem; margin-bottom: 0.75rem;">
               <strong>Formações (${data.educations.length}):</strong>
               <ul style="margin: 0.25rem 0 0 1rem; padding: 0;">
-                ${data.educations.map((e) => `<li>${escHtml(e.level)} em ${escHtml(e.course || 'Área não informada')} (${escHtml(e.institution || 'Instituição não informada')})</li>`).join('')}
+                ${data.educations.map((e) => `<li>${escHtml(describeEducationLevel(e.level))}${e.course?.trim() ? ` em ${escHtml(e.course)}` : ''} (${escHtml(e.institution || 'Instituição não informada')})</li>`).join('')}
               </ul>
             </div>
 
@@ -930,18 +931,18 @@ export async function renderTalentPoolRegister(params, appEl) {
         const eduCards = document.querySelectorAll('.edu-card')
         formData.educations = Array.from(eduCards).map((card) => {
           const rawYear = card.querySelector('.edu-year')?.value || ''
+          const level = card.querySelector('.edu-level')?.value || ''
+          const previous = formData.educations[Number(card.dataset.idx)] || {}
           return {
-            level: card.querySelector('.edu-level')?.value || 'Superior Completo',
+            level,
             course: card.querySelector('.edu-course')?.value || '',
             institution: card.querySelector('.edu-institution')?.value || '',
             year: formatMonthForDisplay(rawYear) || rawYear,
-            status: 'Concluído',
+            status: educationStatusFor(level, previous.status),
           }
         })
         if (!formData.educations.length) {
-          formData.educations = [
-            { level: 'Superior Completo', course: '', institution: '', year: '', status: 'Concluído' },
-          ]
+          formData.educations = [emptyEducation()]
         }
         break
       }
@@ -1097,9 +1098,9 @@ export async function renderTalentPoolRegister(params, appEl) {
         return true
 
       case 3: {
-        const firstEdu = formData.educations[0]
-        if (!firstEdu || !firstEdu.course.trim()) {
-          showToast({ title: 'Atenção', message: 'Informe o curso ou área de formação.', type: 'error' })
+        const message = educationStepError(formData.educations)
+        if (message) {
+          showToast({ title: 'Atenção', message, type: 'error' })
           return false
         }
         return true
@@ -1192,16 +1193,21 @@ export async function renderTalentPoolRegister(params, appEl) {
     emailInput?.addEventListener('blur', checkEmailExists)
     emailInput?.addEventListener('change', checkEmailExists)
 
+    // Nível de escolaridade: curso obrigatório só para técnico, superior e pós
+    document.querySelectorAll('.edu-card .edu-level').forEach((select) => {
+      select.addEventListener('change', () => {
+        const card = select.closest('.edu-card')
+        const label = card?.querySelector('.edu-course-label')
+        const course = card?.querySelector('.edu-course')
+        if (label) label.textContent = courseLabel(select.value)
+        if (course) course.required = educationRequiresCourse(select.value)
+      })
+    })
+
     // Adicionar / Remover Formações
     document.getElementById('add-education-btn')?.addEventListener('click', () => {
       saveCurrentStepData()
-      formData.educations.push({
-        level: 'Superior Completo',
-        course: '',
-        institution: '',
-        year: '',
-        status: 'Concluído',
-      })
+      formData.educations.push(emptyEducation())
       render()
     })
 
