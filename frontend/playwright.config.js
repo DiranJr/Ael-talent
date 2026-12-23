@@ -49,7 +49,7 @@ export default defineConfig({
     {
       // Motor do Safari com perfil de iPhone (viewport, toque, user agent): upload do cadastro e compatibilidade
       name: 'webkit-iphone',
-      testMatch: /(registration-uploads|education-levels|browser-compat[\w-]*)\.spec\.js/,
+      testMatch: /(registration-uploads|education-levels|experience-optional|browser-compat[\w-]*)\.spec\.js/,
       use: { ...devices['iPhone 13'] },
     },
     ...(EXTRA_BROWSERS ? extraProjects : []),
