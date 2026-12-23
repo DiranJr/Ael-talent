@@ -32,10 +32,11 @@
     "test:upload": "node test_upload_registration_suite.js",
     "test:homologacao-adversarial": "node test_homologacao_adversarial.js",
     "test:homologacao-volume": "node test_homologacao_volume.js",
-    "test:all": "node test_hardening_suite.js && node test_audit_suite.js && node test_homologation_suite.js && node test_recruiter_feature.js && node test_complete_lifecycle.js && node test_authorization_matrix.js && node test_candidate_portal_suite.js && node test_job_edit_suite.js && node test_session_revocation_suite.js && node test_security_regression_suite.js && node test_opencats_categories_suite.js && node test_upload_registration_suite.js && node test_api_robustness_suite.js && node test_audit_regression_suite.js && node test_education_levels_suite.js",
+    "test:all": "node test_hardening_suite.js && node test_audit_suite.js && node test_homologation_suite.js && node test_recruiter_feature.js && node test_complete_lifecycle.js && node test_authorization_matrix.js && node test_candidate_portal_suite.js && node test_job_edit_suite.js && node test_session_revocation_suite.js && node test_security_regression_suite.js && node test_opencats_categories_suite.js && node test_upload_registration_suite.js && node test_api_robustness_suite.js && node test_audit_regression_suite.js && node test_education_levels_suite.js && node test_experience_optional_suite.js",
     "test:robustness": "node test_api_robustness_suite.js",
     "test:audit-regression": "node test_audit_regression_suite.js",
-    "test:education": "node test_education_levels_suite.js"
+    "test:education": "node test_education_levels_suite.js",
+    "test:experience": "node test_experience_optional_suite.js"
   },
   "devDependencies": {
     "@biomejs/biome": "2.5.9",

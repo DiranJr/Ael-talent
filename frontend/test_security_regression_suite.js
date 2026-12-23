@@ -59,6 +59,19 @@ function applyForm(fields, fileLabel) {
 const countUploads = () =>
   process.env.UPLOAD_PATH && fs.existsSync(process.env.UPLOAD_PATH) ? fs.readdirSync(process.env.UPLOAD_PATH).length : null
 
+/**
+ * A API responde antes de terminar de apagar o arquivo recusado (o unlink roda no finally do
+ * handler). Espera até 3 s a contagem voltar ao valor esperado; a verificação continua exata.
+ */
+async function settledUploads(expected) {
+  let count = countUploads()
+  for (let i = 0; i < 30 && count !== expected; i++) {
+    await sleep(100)
+    count = countUploads()
+  }
+  return count
+}
+
 async function run() {
   console.log('======================================================================')
   console.log(`SUÍTE DE REGRESSÃO DE SEGURANÇA — A&L TALENT (${API_URL})`)
@@ -141,7 +154,7 @@ async function run() {
       victimAfter?.city,
     ])
     check('Currículo do cadastro existente não é substituído', resumesBefore, await resumes(victim?.candidate_id))
-    if (uploadsBefore !== null) check('Arquivo não gravado é removido do disco', uploadsBefore, countUploads())
+    if (uploadsBefore !== null) check('Arquivo não gravado é removido do disco', uploadsBefore, await settledUploads(uploadsBefore))
     const [apps] = await db.query('SELECT joborder_id FROM candidate_joborder WHERE candidate_id = ? ORDER BY joborder_id', [
       victim?.candidate_id,
     ])
@@ -154,7 +167,8 @@ async function run() {
       form: applyForm({ ...baseFields, phone: '94911110000', joborder_id: closedJob }, 'fechada'),
     })
     check('Candidatura em vaga encerrada · 409', 409, closed.status)
-    if (uploadsBeforeClosed !== null) check('Arquivo da candidatura recusada é removido do disco', uploadsBeforeClosed, countUploads())
+    if (uploadsBeforeClosed !== null)
+      check('Arquivo da candidatura recusada é removido do disco', uploadsBeforeClosed, await settledUploads(uploadsBeforeClosed))
 
     console.log('--- 3. ESCOPO DO RECRUTADOR NO PIPELINE ---')
     const admin = await createUser('admin', 500)

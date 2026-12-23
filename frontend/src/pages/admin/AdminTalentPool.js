@@ -17,6 +17,12 @@ import { showToast } from '../../components/Toast.js'
 import { pickResumeAttachment } from '../../utils/attachments.js'
 import { parseList } from '../../utils/categories.js'
 import { describeEducationLevel, educationFilterOptionsHtml } from '../../utils/educationLevels.js'
+import {
+  describeCandidateExperience,
+  describeExperienceTime,
+  EXPERIENCE_FILTER_OPTIONS,
+  experienceSectionHtml,
+} from '../../utils/experiences.js'
 
 export async function renderAdminTalentPool(params, appEl) {
   // Renderiza Skeleton imediato
@@ -81,11 +87,7 @@ export async function renderAdminTalentPool(params, appEl) {
         <div style="width: 180px;">
           <select id="tp-filter-exp" class="form-control" style="padding: 0.5rem 0.75rem; font-size: 0.875rem;">
             <option value="">Toda Experiência</option>
-            <option value="Sem experiência">Primeiro Emprego</option>
-            <option value="1 a 3 anos">1 a 3 anos</option>
-            <option value="3 a 5 anos">3 a 5 anos</option>
-            <option value="5 a 10 anos">5 a 10 anos</option>
-            <option value="Mais de 10 anos">Mais de 10 anos</option>
+            ${EXPERIENCE_FILTER_OPTIONS.map((o) => `<option value="${escAttr(o.value)}">${escHtml(o.label)}</option>`).join('')}
           </select>
         </div>
 
@@ -254,7 +256,7 @@ function renderCandidatesRows(candidates) {
 
         <td>
           <div style="font-size: 0.8125rem; color: var(--ael-ink); font-weight: 600;">
-            ${escHtml(c.experience_years || 'Sem exp.')}
+            ${escHtml(describeCandidateExperience(c))}
           </div>
           <div style="font-size: 0.75rem; color: var(--ael-muted);">
             ${escHtml(describeEducationLevel(c.education_level))}
@@ -562,7 +564,7 @@ function renderCandidateDetailHtml(c) {
         <div><strong>Área de Interesse:</strong> ${escHtml(ex['Area de Interesse'] || 'Geral')}</div>
         <div><strong>Cargo Desejado:</strong> ${escHtml(ex['Cargo Desejado'] || 'Não informado')}</div>
         <div><strong>Escolaridade:</strong> ${escHtml(describeEducationLevel(ex['Escolaridade']))}</div>
-        <div><strong>Tempo Experiência:</strong> ${escHtml(ex['Tempo de Experiencia'] || 'Não informado')}</div>
+        <div><strong>Tempo Experiência:</strong> ${escHtml(describeExperienceTime(ex['Tempo de Experiencia']))}</div>
         <div><strong>Curso:</strong> ${escHtml(ex['Curso'] || 'Não informado')}</div>
         <div><strong>Instituição:</strong> ${escHtml(ex['Instituicao de Ensino'] || 'Não informada')}</div>
         <div><strong>CNH:</strong> ${escHtml(ex['CNH'] || 'Não possui')}</div>
@@ -582,6 +584,9 @@ function renderCandidateDetailHtml(c) {
     `
         : ''
     }
+
+    <!-- EXPERIÊNCIA PROFISSIONAL -->
+    ${experienceSectionHtml(c)}
 
     ${
       skills.length

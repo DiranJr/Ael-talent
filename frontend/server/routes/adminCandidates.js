@@ -4,6 +4,8 @@
 
 import fs from 'fs'
 import path from 'path'
+import { sanitizeEducations } from '../../src/utils/educationLevels.js'
+import { sanitizeExperiences } from '../../src/utils/experiences.js'
 import { getCandidateSessionError } from '../auth/candidateAuth.js'
 import {
   signDownloadToken,
@@ -184,16 +186,17 @@ export async function adminGetCandidateDetailHandler(req, res) {
     // 2. Extra fields estruturados
     const extraFields = await getCandidateExtraFields(db, candidateId)
 
+    // Mesmos campos gravados pelo cadastro do Banco de Talentos (os nomes antigos nunca existiram no banco)
     let educations = []
     let experiences = []
     try {
-      if (extraFields['Formações Acadêmicas']) {
-        educations = JSON.parse(extraFields['Formações Acadêmicas'])
+      if (extraFields['Formacao Academica']) {
+        educations = sanitizeEducations(JSON.parse(extraFields['Formacao Academica']))
       }
     } catch (_) {}
     try {
-      if (extraFields['Experiências Profissionais']) {
-        experiences = JSON.parse(extraFields['Experiências Profissionais'])
+      if (extraFields['Historico Profissional']) {
+        experiences = sanitizeExperiences(JSON.parse(extraFields['Historico Profissional']))
       }
     } catch (_) {}
 

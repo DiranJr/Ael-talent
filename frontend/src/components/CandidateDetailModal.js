@@ -1,6 +1,7 @@
 import { adminGetTalentPoolCandidateDetail, isSessionInterrupted, openAdminAttachment } from '../api.js'
 import { pickResumeAttachment } from '../utils/attachments.js'
 import { describeEducationLevel } from '../utils/educationLevels.js'
+import { describeExperienceTime, experienceSectionHtml } from '../utils/experiences.js'
 import { showToast } from './Toast.js'
 
 /**
@@ -119,7 +120,7 @@ export function renderCandidateDetailHtml(c) {
         <div><strong>Área de Interesse:</strong> ${escHtml(ex['Area de Interesse'] || 'Geral')}</div>
         <div><strong>Cargo Desejado:</strong> ${escHtml(ex['Cargo Desejado'] || 'Não informado')}</div>
         <div><strong>Escolaridade:</strong> ${escHtml(describeEducationLevel(ex['Escolaridade']))}</div>
-        <div><strong>Tempo Experiência:</strong> ${escHtml(ex['Tempo de Experiencia'] || 'Não informado')}</div>
+        <div><strong>Tempo Experiência:</strong> ${escHtml(describeExperienceTime(ex['Tempo de Experiencia']))}</div>
         <div><strong>Curso:</strong> ${escHtml(ex['Curso'] || 'Não informado')}</div>
         <div><strong>Instituição:</strong> ${escHtml(ex['Instituicao de Ensino'] || 'Não informada')}</div>
         <div><strong>CNH:</strong> ${escHtml(ex['CNH'] || 'Não possui')}</div>
@@ -140,6 +141,9 @@ export function renderCandidateDetailHtml(c) {
     `
         : ''
     }
+
+    <!-- EXPERIÊNCIA PROFISSIONAL -->
+    ${experienceSectionHtml(c)}
 
     <!-- COMPETÊNCIAS TÉCNICAS -->
     ${

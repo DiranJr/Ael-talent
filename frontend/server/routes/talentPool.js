@@ -15,6 +15,15 @@ import {
   serializeList,
 } from '../../src/utils/categories.js'
 import { educationFilterKeywords, educationFilterValues, sanitizeEducations } from '../../src/utils/educationLevels.js'
+import {
+  EXPERIENCE_FILTER_NOT_INFORMED,
+  experienceValidationError,
+  isNoExperienceDeclared,
+  NO_EXPERIENCE_VALUE,
+  parseExperiencesInput,
+  parseNoExperienceFlag,
+  sanitizeExperiences,
+} from '../../src/utils/experiences.js'
 import { candidateAuth, getCandidateSessionError } from '../auth/candidateAuth.js'
 import { dummyPasswordVerify, hashPassword, validatePasswordPolicy, verifyPassword } from '../auth/password.js'
 import {
@@ -689,6 +698,7 @@ router.post(
     'desired_pay',
     'experience_years',
     'notes',
+    'no_experience',
     'consent_lgpd',
     'job_id',
     'current_employer',
@@ -761,17 +771,23 @@ router.post(
         }
       }
 
-      let experiencesList = []
-      if (req.body.experiences) {
-        try {
-          const raw = typeof req.body.experiences === 'string' ? JSON.parse(req.body.experiences) : req.body.experiences
-          if (Array.isArray(raw)) {
-            experiencesList = raw.slice(0, 20)
-          }
-        } catch (e) {
-          console.warn('Erro ao parsear experiences:', e.message)
-        }
+      // Experiência profissional é opcional. Campo ausente preserva o histórico salvo;
+      // lista enviada (mesmo vazia) é a versão do candidato; estrutura inválida é recusada
+      // antes de gravar qualquer coisa. Cartões vazios são descartados.
+      const experiencesInput = parseExperiencesInput(req.body.experiences)
+      if (experiencesInput.error) {
+        await conn.rollback()
+        return sendError(res, experiencesInput.error, 400)
       }
+      const experiencesProvided = experiencesInput.provided
+      const experiencesList = experiencesInput.list
+      if (!fitsExtraFieldValue(JSON.stringify(experiencesList))) {
+        await conn.rollback()
+        return sendError(res, 'As experiências informadas excedem o tamanho máximo permitido.', 400)
+      }
+      // "Não possuo experiência / primeiro emprego": vale só junto de uma lista vazia
+      const noExperienceFlag = parseNoExperienceFlag(req.body.no_experience)
+      const declaresNoExperience = noExperienceFlag === true && experiencesProvided && experiencesList.length === 0
 
       // Validações obrigatórias
       if (!first_name?.trim() || !last_name?.trim() || !email?.trim() || !phone?.trim()) {
@@ -820,12 +836,14 @@ router.post(
 
       // 1. DEDUPLICAÇÃO & BLOQUEIO DE CADASTRO DUPLICADO
       const [existing] = await conn.query(
-        'SELECT candidate_id, source FROM candidate WHERE email1 = ? OR email2 = ? LIMIT 1',
+        'SELECT candidate_id, source, current_employer FROM candidate WHERE email1 = ? OR email2 = ? LIMIT 1',
         [cleanEmail, cleanEmail]
       )
 
       let candidateId
       let isNew = false
+      const fieldsToDelete = []
+      let clearEmployer = false
 
       // Verifica se o usuário enviou um token válido de autenticação
       const authHeader = req.headers.authorization
@@ -842,8 +860,9 @@ router.post(
         }
       }
 
-      const mainEmployer = experiencesList[0]?.company || req.body.current_employer || ''
-      const mainRole = experiencesList[0]?.role || req.body.last_role || desired_role || ''
+      // Empresa e último cargo vêm só da experiência informada (o cargo desejado não é um cargo ocupado)
+      const mainEmployer = String(experiencesList[0]?.company || req.body.current_employer || '').slice(0, 128)
+      const mainRole = experiencesList[0]?.role || req.body.last_role || ''
 
       if (existing.length > 0) {
         // Se o e-mail já existe e quem está enviando NÃO é o candidato autenticado:
@@ -861,6 +880,62 @@ router.post(
         }
 
         candidateId = existing[0].candidate_id
+
+        // Situação de experiência já gravada, para preservar o que não foi enviado e remover
+        // só o que o próprio candidato apagou
+        const [savedRows] = await conn.query(
+          `SELECT field_name, value FROM extra_field
+           WHERE data_item_id = ? AND data_item_type = 100
+             AND field_name IN ('Historico Profissional', 'Ultimo Cargo', 'Tempo de Experiencia')`,
+          [candidateId]
+        )
+        const saved = Object.fromEntries(savedRows.map((r) => [r.field_name, r.value]))
+        let savedFirst = null
+        try {
+          savedFirst = sanitizeExperiences(JSON.parse(saved['Historico Profissional'] || '[]'))[0] || null
+        } catch {}
+
+        // Experiência informada é validada também aqui (as já gravadas e não alteradas continuam aceitas)
+        let savedHistory = []
+        try {
+          savedHistory = sanitizeExperiences(JSON.parse(saved['Historico Profissional'] || '[]'))
+        } catch {}
+        const experienceError = experiencesProvided
+          ? experienceValidationError(experiencesList, { saved: savedHistory })
+          : ''
+        if (experienceError) {
+          await conn.rollback()
+          return sendError(res, experienceError, 400)
+        }
+
+        if (experiencesProvided && experiencesList.length === 0) fieldsToDelete.push('Historico Profissional')
+        // Empresa e último cargo que vinham da 1ª experiência salva saem quando ela é removida e a
+        // nova 1ª não os informa; os cadastrados por outro meio (RH no OpenCATS) são preservados
+        if (
+          experiencesProvided &&
+          !experiencesList[0]?.role &&
+          savedFirst?.role &&
+          saved['Ultimo Cargo'] === savedFirst.role
+        ) {
+          fieldsToDelete.push('Ultimo Cargo')
+        }
+        if (
+          experiencesProvided &&
+          !experiencesList[0]?.company &&
+          savedFirst?.company &&
+          existing[0].current_employer === savedFirst.company
+        ) {
+          clearEmployer = true
+        }
+        // A declaração de primeiro emprego deixa de valer quando o candidato a desmarca ou informa experiência
+        if (
+          isNoExperienceDeclared(saved['Tempo de Experiencia']) &&
+          !declaresNoExperience &&
+          (noExperienceFlag === false || experiencesList.length > 0)
+        ) {
+          fieldsToDelete.push('Tempo de Experiencia')
+        }
+
         await conn.query(
           `UPDATE candidate SET
           first_name = ?,
@@ -869,10 +944,10 @@ router.post(
           city = ?,
           state = ?,
           web_site = IF(?, ?, web_site),
-          current_employer = COALESCE(NULLIF(?, ''), current_employer),
+          current_employer = IF(?, NULL, COALESCE(NULLIF(?, ''), current_employer)),
           desired_pay = COALESCE(NULLIF(?, ''), desired_pay),
           can_relocate = IF(?, ?, can_relocate),
-          notes = COALESCE(NULLIF(?, ''), notes),
+          notes = IF(?, NULLIF(?, ''), notes),
           key_skills = COALESCE(NULLIF(?, ''), key_skills),
           date_modified = NOW()
         WHERE candidate_id = ?`,
@@ -885,10 +960,13 @@ router.post(
             // Campos ausentes na requisição (ex.: candidatura em 1 clique) preservam o valor salvo
             linkedin !== undefined ? 1 : 0,
             linkedin?.trim() || null,
+            clearEmployer ? 1 : 0,
             mainEmployer.trim(),
             desired_pay?.trim() || '',
             can_relocate !== undefined ? 1 : 0,
             can_relocate === '1' || can_relocate === true || can_relocate === 'true' ? 1 : 0,
+            // Resumo enviado (mesmo vazio) é o texto do candidato; ausente, o salvo é preservado
+            notes !== undefined ? 1 : 0,
             notes?.trim() || '',
             Array.isArray(key_skills) ? key_skills.join(', ') : key_skills?.trim() || '',
             candidateId,
@@ -896,6 +974,11 @@ router.post(
         )
       } else {
         isNew = true
+        const experienceError = experienceValidationError(experiencesList)
+        if (experienceError) {
+          await conn.rollback()
+          return sendError(res, experienceError, 400)
+        }
         const [insertRes] = await conn.query(
           `INSERT INTO candidate (
           first_name, last_name, email1, phone_cell,
@@ -932,13 +1015,22 @@ router.post(
         Curso: primaryEducation.course || req.body.course || null,
         'Instituicao de Ensino': primaryEducation.institution || req.body.institution || null,
         'Ano de Conclusao': primaryEducation.year || req.body.graduation_year || null,
-        'Tempo de Experiencia': experience_years?.trim() || null,
+        'Tempo de Experiencia': declaresNoExperience ? NO_EXPERIENCE_VALUE : experience_years?.trim() || null,
         'Ultimo Cargo': mainRole.trim() || null,
         'Formacao Academica': educationsList.length ? JSON.stringify(educationsList) : null,
         'Historico Profissional': experiencesList.length ? JSON.stringify(experiencesList) : null,
         'Consentimento LGPD': consent_lgpd
           ? `Autorizado em ${new Date().toLocaleString('pt-BR')} (IP: ${req.ip || '127.0.0.1'})`
           : null,
+      }
+
+      // Campos que o próprio candidato esvaziou (só em cadastros existentes)
+      for (const fieldName of fieldsToDelete) {
+        if (extraFieldsMap[fieldName]) continue
+        await conn.query('DELETE FROM extra_field WHERE data_item_id = ? AND data_item_type = 100 AND field_name = ?', [
+          candidateId,
+          fieldName,
+        ])
       }
 
       for (const [fieldName, val] of Object.entries(extraFieldsMap)) {
@@ -1265,15 +1357,33 @@ router.get('/candidates', adminAuth, async (req, res) => {
       else params.push(`%${area.trim()}%`)
     }
 
-    if (experience?.trim()) {
+    if (typeof experience === 'string' && experience.trim() === EXPERIENCE_FILTER_NOT_INFORMED) {
+      // Nada informado: nem tempo de experiência (ou declaração de primeiro emprego) nem histórico
+      // com cargo, empresa ou atividades (o cartão vazio gravado por versões antigas não conta)
+      whereClauses.push(`NOT EXISTS (
+        SELECT 1 FROM extra_field ef_exp
+        WHERE ef_exp.data_item_id = c.candidate_id
+          AND ef_exp.data_item_type = 100
+          AND (
+            (ef_exp.field_name = 'Tempo de Experiencia' AND TRIM(ef_exp.value) <> '')
+            OR (ef_exp.field_name = 'Historico Profissional'
+              AND ef_exp.value REGEXP '"(role|company|activities)"[[:space:]]*:[[:space:]]*"[^"]')
+          )
+      )`)
+    } else if (typeof experience === 'string' && experience.trim()) {
       whereClauses.push(`EXISTS (
         SELECT 1 FROM extra_field ef_exp
         WHERE ef_exp.data_item_id = c.candidate_id
           AND ef_exp.data_item_type = 100
           AND ef_exp.field_name = 'Tempo de Experiencia'
-          AND ef_exp.value LIKE ?
+          AND REPLACE(ef_exp.value, '+', ' ') LIKE ?
       )`)
-      params.push(`%${experience.trim()}%`)
+      params.push(
+        `%${experience
+          .trim()
+          .slice(0, 60)
+          .replace(/[\\%_]/g, '\\$&')}%`
+      )
     }
 
     if (typeof education === 'string' && education.trim()) {
@@ -1389,7 +1499,8 @@ router.get('/candidates', adminAuth, async (req, res) => {
 
       let experiences = []
       try {
-        if (extras['Historico Profissional']) experiences = JSON.parse(extras['Historico Profissional'])
+        if (extras['Historico Profissional'])
+          experiences = sanitizeExperiences(JSON.parse(extras['Historico Profissional']))
       } catch {}
 
       return {
@@ -1431,6 +1542,7 @@ router.get('/candidates', adminAuth, async (req, res) => {
         graduation_year: extras['Ano de Conclusao'] || null,
         experience_years: extras['Tempo de Experiencia'] || null,
         last_role: extras['Ultimo Cargo'] || null,
+        no_experience: isNoExperienceDeclared(extras['Tempo de Experiencia']) && experiences.length === 0,
         educations,
         experiences,
       }

@@ -22,7 +22,23 @@ porque o único workflow, `.github/workflows/ci.yml`, apenas testa.
   tenta criar um segundo `ael_api_prod` e falha com *"container name already in use"*.
   Por isso todos os comandos usam `-p "$PROJ"`, o nome de projeto descoberto na etapa 1.
 
-**O que esta versão muda na produção** (níveis básicos de escolaridade)
+**O que esta versão muda na produção** (experiência profissional e resumo opcionais)
+
+- **Nenhuma migração nova.** A declaração "Não possuo experiência profissional / Busco meu primeiro
+  emprego" é gravada no campo extra "Tempo de Experiencia" com a opção que o OpenCATS já tem
+  (`Sem experiência (Primeiro emprego)`, do seed 001). Nada é reclassificado nos cadastros existentes.
+- **API e frontend (`dist`):** experiência e resumo deixam de ser obrigatórios na etapa 4 do
+  cadastro, na candidatura e no perfil do candidato. Cartões de experiência em branco não são
+  gravados; a última experiência pode ser removida; o perfil passa a guardar as atividades de cada
+  experiência (antes eram apagadas ao salvar o perfil). A API deixa de preencher "1 a 3 anos" e de
+  copiar o cargo desejado para "Ultimo Cargo"; uma lista de experiências malformada é recusada
+  (400) sem gravar nada; campos não enviados numa atualização (candidatura em 1 clique) preservam
+  o que está salvo. No painel do RH: "Não informada" × "Sem experiência profissional", bloco com
+  as experiências no detalhe do candidato e filtro com "Menos de 1 ano" e "Não informada".
+- **Compose e Nginx:** nada muda em relação à 74c7eaf (nem à b7bb0ee).
+
+**Se a produção ainda roda uma versão anterior à 74c7eaf**, esta release também leva os níveis
+básicos de escolaridade:
 
 - **Migração 008 (recomendada, só configuração):** acrescenta Ensino Fundamental Incompleto,
   Ensino Fundamental Completo e Ensino Médio Incompleto à lista "Escolaridade" do OpenCATS
@@ -32,8 +48,6 @@ porque o único workflow, `.github/workflows/ci.yml`, apenas testa.
   candidato e no painel do RH (exibição e filtro), com a mesma lista em todas as telas.
   Curso não é exigido para Ensino Fundamental e Médio; data de conclusão nunca é exigida;
   nenhum nível vem pré-selecionado. Valores já gravados continuam como estão.
-- **Compose e Nginx:** nada muda em relação à b7bb0ee.
-
 **Se a produção ainda roda a 417da0e**, esta release também leva o hotfix anterior
 (upload + auditoria de regressão):
 
@@ -186,8 +200,22 @@ As vagas listadas **saem do portal** depois da troca da API. Se alguma deve cont
 reexiba-a no OpenCATS (é uma decisão sua; o painel do portal recusa publicar vaga oculta).
 
 Esperado nas migrações: `m004=2`, `m005=1`, `m006=1` e `m007=1` nas duas linhas. Como a versão em
-produção já roda, as 006 e 007 provavelmente já foram aplicadas. Antes da 008, `m008=0`. Anote o
-resultado para a etapa 4.
+produção já roda, as 006 e 007 provavelmente já foram aplicadas. Se a produção já roda a 74c7eaf
+com a 008 aplicada, `m008=1` e esta versão não precisa de nenhuma migração; antes da 008,
+`m008=0`. Anote o resultado para a etapa 4.
+
+**Opção "primeiro emprego" no OpenCATS** (somente leitura). A declaração usa uma opção que já
+existe na lista "Tempo de Experiencia":
+
+```bash
+eval "$DBX" <<'SQL' | tee "$LOGDIR/01-tempo-experiencia.txt"
+SELECT FIND_IN_SET('Sem+experiência+(Primeiro+emprego)', extra_field_options) AS primeiro_emprego, extra_field_options FROM extra_field_settings WHERE data_item_type = 100 AND field_name = 'Tempo de Experiencia';
+SQL
+```
+
+Esperado: `primeiro_emprego=1`. Com 0 (lista alterada no OpenCATS), o portal funciona igual e o
+filtro do RH também; só a tela de edição do OpenCATS mostra o valor como opção extra do
+candidato. Se quiser, inclua a opção pela tela de configuração do OpenCATS. Não é preciso migração.
 
 Confira também `extra_field_options` de "Escolaridade". A 008 não duplica um nível que já
 exista, nem quando a tela de configuração do OpenCATS o gravou codificado (`Ensino+M%C3%A9dio+Completo`).
@@ -209,6 +237,7 @@ ls "$NEW"/docker-compose.prod.yml "$NEW"/docker/Dockerfile.api "$NEW"/scripts/ba
 grep -c talentPoolRegistrationUpload "$NEW/frontend/server/upload.js"   # marca do hotfix de upload: >= 1
 grep -c installAsyncErrorHandling "$NEW/frontend/server/index.js"       # marca da auditoria: >= 1
 grep -c "Ensino Fundamental Incompleto" "$NEW/frontend/src/utils/educationLevels.js"   # marca da escolaridade: >= 1
+grep -c "NO_EXPERIENCE_VALUE" "$NEW/frontend/src/utils/experiences.js"                # marca da experiência opcional: >= 1
 ls "$NEW/scripts/008_escolaridade_niveis_basicos.sql"
 ```
 
@@ -273,7 +302,8 @@ Copie `$B` para fora da VPS antes de seguir. É o backup off-site.
 ## 4. Migrações, somente se faltarem (não afeta produção)
 
 Aplique só o que a etapa 1 mostrou como ausente. As migrações são idempotentes e funcionam
-com a versão anterior.
+com a versão anterior. **Esta versão não traz migração nova:** se a produção já roda a 74c7eaf
+com `m006=1`, `m007=1` e `m008=1`, pule esta etapa.
 
 ```bash
 # somente se m006 = 0 (obrigatória: sem ela o painel do RH responde 503)
@@ -406,6 +436,14 @@ A versão antiga respondia *"Envie apenas um arquivo por vez."*.
   e filtrar por "Ensino Médio (todos)" responde sem erro;
 - no OpenCATS, na edição de um candidato fictício (ou só abrindo a tela, sem salvar), a lista
   "Escolaridade" mostra os níveis novos;
+- no cadastro do Banco de Talentos, etapa 4: o título diz "(opcional)", o resumo e os campos de
+  cargo e empresa não têm asterisco, aparece a opção "Não possuo experiência profissional / Busco meu
+  primeiro emprego" e o botão "Próximo" leva à etapa 5 com tudo em branco. Não é preciso concluir;
+- no painel do RH, Banco de Talentos: o filtro de experiência tem "Primeiro emprego (sem
+  experiência)", "Menos de 1 ano" e "Não informada", e filtrar por "Não informada" responde sem
+  erro; um candidato sem tempo de experiência aparece como "Não informada" (antes, "Sem exp.");
+  no detalhe de um candidato com histórico, o bloco "Experiência Profissional" lista cargo, empresa e
+  período;
 - no portal do candidato: login e logout. Em "Primeiro acesso?" aparece só o campo de
   e-mail e o botão "Enviar Código de Acesso". Não envie, para não gerar e-mail real.
 
@@ -422,7 +460,9 @@ menos 7 dias.
 
 Use quando a etapa 6, 7 ou 8 falhar. **O banco não precisa voltar:** a 006, a 007 e a 008 são
 compatíveis com as versões anteriores (a 008 só acrescenta itens à lista do OpenCATS; a
-reversão opcional está no cabeçalho do arquivo). Se a versão anterior for a 417da0e, o compose
+reversão opcional está no cabeçalho do arquivo). Os dados gravados por esta versão continuam
+legíveis pela anterior: o "primeiro emprego" é uma opção já existente de "Tempo de Experiencia" e
+os cadastros sem experiência simplesmente não têm "Historico Profissional". Se a versão anterior for a 417da0e, o compose
 dela (`$CUR_COMPOSE`) não tem a montagem de anexos, e o rollback a remove junto.
 
 ```bash
@@ -457,6 +497,21 @@ Passe essas variáveis para que o backup *pre-restore*, que o restore faz
 automaticamente, leve o `.env.production` e o compose em uso.
 
 ## Observações
+
+- **"Último Cargo" igual ao cargo desejado em cadastros antigos.** Até a 74c7eaf, a API gravava o
+  cargo desejado em "Ultimo Cargo" quando o cadastro chegava sem experiência. Esta versão não faz
+  mais isso e **não altera** os registros existentes. Para o RH avaliar (somente leitura):
+
+  ```bash
+  eval "$DBX" <<'SQL'
+  SELECT COUNT(*) AS ultimo_cargo_igual_ao_desejado FROM extra_field u JOIN extra_field d
+    ON d.data_item_id = u.data_item_id AND d.data_item_type = 100 AND d.field_name = 'Cargo Desejado'
+  WHERE u.data_item_type = 100 AND u.field_name = 'Ultimo Cargo' AND u.value = d.value;
+  SQL
+  ```
+
+  O número inclui candidatos em que os dois valores coincidem de verdade. Qualquer correção é uma
+  decisão do RH, caso a caso.
 
 - **Anexos do OpenCATS que não abrem pelo painel.** Se os arquivos do volume de anexos
   só puderem ser lidos pelo dono (`www-data`, modo 600), a API, que roda como `node`,

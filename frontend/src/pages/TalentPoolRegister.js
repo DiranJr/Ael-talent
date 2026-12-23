@@ -35,6 +35,12 @@ import {
   educationValidationError as educationStepError,
   emptyEducation,
 } from '../utils/educationLevels.js'
+import {
+  emptyExperience,
+  experienceValidationError,
+  isBlankExperience,
+  sanitizeExperiences,
+} from '../utils/experiences.js'
 import { parseJobId } from '../utils/jobs.js'
 import { validateResumeFile } from '../utils/uploadValidation.js'
 
@@ -78,6 +84,9 @@ export async function renderTalentPoolRegister(params, appEl) {
   let jobUnavailableOnLoad = false
   let interestAreas = []
   let loggedInCandidate = null
+  // Sessão aberta, mas o perfil não carregou (rede/servidor): o formulário viria em branco e o
+  // envio substituiria resumo e experiências salvos. O envio fica bloqueado até recarregar.
+  let profileLoadFailed = false
   const candidateToken = getCandidateToken()
 
   try {
@@ -90,7 +99,13 @@ export async function renderTalentPoolRegister(params, appEl) {
             return null
           })
         : Promise.resolve(null),
-      candidateToken ? candidateGetMe().catch(() => null) : Promise.resolve(null),
+      candidateToken
+        ? candidateGetMe().catch((err) => {
+            // 401/403: sessão inválida — a API não deixaria alterar o cadastro existente
+            if (![401, 403].includes(err?.status)) profileLoadFailed = true
+            return null
+          })
+        : Promise.resolve(null),
     ])
     interestAreas = filtersRes.interest_areas || []
     if (jobRes?.job) {
@@ -122,9 +137,12 @@ export async function renderTalentPoolRegister(params, appEl) {
     driver_license: serializeList(parseCnh(loggedInCandidate?.driver_license)) || CNH_NONE,
     can_relocate: loggedInCandidate?.can_relocate ? '1' : '0',
     educations: loggedInCandidate?.educations?.length ? loggedInCandidate.educations : [emptyEducation()],
+    // Experiência é opcional: um cartão vazio é oferecido, mas cartões em branco nunca são enviados
     experiences: loggedInCandidate?.experiences?.length
-      ? loggedInCandidate.experiences
-      : [{ role: '', company: '', start_date: '', end_date: '', is_current: false, period: '', activities: '' }],
+      ? loggedInCandidate.experiences.map((e) => ({ ...e }))
+      : [emptyExperience()],
+    // "Não possuo experiência profissional / Busco meu primeiro emprego" (opcional)
+    no_experience: Boolean(loggedInCandidate?.no_experience),
     notes: loggedInCandidate?.notes || '',
     key_skills: loggedInCandidate?.key_skills || [],
     consent_lgpd: Boolean(loggedInCandidate),
@@ -133,6 +151,9 @@ export async function renderTalentPoolRegister(params, appEl) {
     photo_url: loggedInCandidate?.photo_url || null,
     photo_preview_url: null,
   }
+
+  // Experiências já gravadas: as que o candidato não alterou continuam aceitas como estão
+  const savedExperiences = (loggedInCandidate?.experiences || []).map((e) => ({ ...e }))
 
   let currentStep = 1
   const totalSteps = 6
@@ -667,23 +688,42 @@ export async function renderTalentPoolRegister(params, appEl) {
         return `
           <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 1.5rem;">
             <h3 style="font-size: 1.125rem; font-weight: 700; color: var(--ael-ink); margin: 0;">
-              4. Experiência Profissional & Resumo
+              4. Experiência Profissional & Resumo <span style="font-weight: 500; color: var(--ael-muted); font-size: 0.875rem;">(opcional)</span>
             </h3>
-            <button type="button" class="btn btn-sm btn-outline" id="add-experience-btn" style="gap: 0.375rem; font-weight: 600;">
-              <span>+ Adicionar Outra Experiência</span>
+            <button type="button" class="btn btn-sm btn-outline" id="add-experience-btn" style="gap: 0.375rem; font-weight: 600;${data.no_experience ? ' display: none;' : ''}">
+              <span>+ Adicionar ${data.experiences.length ? 'Outra ' : ''}Experiência</span>
             </button>
           </div>
+          <p class="form-hint" style="margin: -0.75rem 0 1.25rem;">
+            Nenhum campo desta etapa é obrigatório. Se estiver buscando o primeiro emprego, você pode avançar sem preencher nada.
+          </p>
 
           <!-- RESUMO PROFISSIONAL -->
           <div class="form-group" style="background: rgba(0, 91, 58, 0.04); border: 1px solid rgba(0, 91, 58, 0.15); border-radius: var(--ael-radius-lg); padding: 1.25rem; margin-bottom: 1.5rem;">
             <label class="form-label" for="tp-notes" style="font-weight: 700; color: var(--ael-green-dark);">
-              Resumo Profissional / Apresentação (Mini-Bio) *
+              Resumo Profissional / Apresentação (opcional)
             </label>
-            <textarea id="tp-notes" name="notes" rows="3" class="form-control" placeholder="Descreva brevemente sua trajetória, principais realizações, tipos de obras que já atuou e seus pontos fortes..." style="resize: vertical; font-family: inherit; line-height: 1.6;" required>${escHtml(data.notes)}</textarea>
-            <div class="form-hint">Este resumo será o primeiro texto visualizado pelos recrutadores da A&L.</div>
+            <textarea id="tp-notes" name="notes" rows="3" class="form-control" placeholder="Conte um pouco sobre você: sua trajetória, cursos, pontos fortes e o tipo de trabalho que procura. Se busca o primeiro emprego, fale dos seus objetivos e da sua disponibilidade..." style="resize: vertical; font-family: inherit; line-height: 1.6;">${escHtml(data.notes)}</textarea>
+            <div class="form-hint">Opcional. Se preencher, este texto é o primeiro que os recrutadores da A&L leem — vale também para quem busca o primeiro emprego.</div>
+          </div>
+
+          <!-- PRIMEIRO EMPREGO (opcional, não é exigido para avançar) -->
+          <div class="form-group" style="display: flex; align-items: flex-start; gap: 0.625rem; padding: 0.875rem 1rem; border: 1px solid var(--ael-line); border-radius: var(--ael-radius-md); margin-bottom: 1.25rem;">
+            <input type="checkbox" id="tp-no-experience" data-testid="no-experience" ${data.no_experience ? 'checked' : ''} style="width: 18px; height: 18px; margin-top: 2px; accent-color: var(--ael-green-base); cursor: pointer; flex-shrink: 0;" />
+            <label for="tp-no-experience" style="font-size: 0.875rem; color: var(--ael-ink); font-weight: 600; cursor: pointer; line-height: 1.4;">
+              Não possuo experiência profissional / Busco meu primeiro emprego
+              <span style="display: block; font-weight: 400; color: var(--ael-muted); font-size: 0.8125rem;">Opcional. Marque se ainda não trabalhou com carteira assinada, como autônomo ou em estágio.</span>
+            </label>
           </div>
 
           <!-- LISTA DE EXPERIÊNCIAS -->
+          <div id="experiences-section" ${data.no_experience ? 'hidden' : ''}>
+          <p class="form-hint" style="margin: 0 0 0.75rem;">Se adicionar uma experiência, informe pelo menos o cargo e a empresa. Cartões deixados em branco são ignorados.</p>
+          ${
+            data.experiences.length
+              ? ''
+              : '<div class="exp-empty" style="font-size: 0.875rem; color: var(--ael-muted); padding: 1rem; border: 1px dashed var(--ael-line); border-radius: var(--ael-radius-md); text-align: center;">Nenhuma experiência adicionada. Use “+ Adicionar Experiência” se quiser informar uma.</div>'
+          }
           <div id="experiences-container" style="display: flex; flex-direction: column; gap: 1.25rem;">
             ${data.experiences
               .map((exp, idx) => {
@@ -700,25 +740,19 @@ export async function renderTalentPoolRegister(params, appEl) {
                   <span style="font-size: 0.8125rem; font-weight: 700; color: var(--ael-green-base);">
                     Experiência #${idx + 1} ${idx === 0 ? '(Mais Recente)' : ''}
                   </span>
-                  ${
-                    data.experiences.length > 1
-                      ? `
-                    <button type="button" class="btn-icon danger remove-exp-btn" data-idx="${idx}" title="Remover experiência" style="width: 28px; height: 28px;">
-                      ✕
-                    </button>
-                  `
-                      : ''
-                  }
+                  <button type="button" class="btn-icon danger remove-exp-btn" data-idx="${idx}" title="Remover experiência" aria-label="Remover experiência #${idx + 1}" style="width: 28px; height: 28px;">
+                    ✕
+                  </button>
                 </div>
 
                 <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 1rem;">
                   <div class="form-group">
-                    <label class="form-label">Cargo / Função *</label>
-                    <input type="text" class="form-control exp-role" placeholder="Ex: Encarregado de Terraplenagem, Analista Jr..." value="${escAttr(exp.role)}" required />
+                    <label class="form-label">Cargo / Função</label>
+                    <input type="text" class="form-control exp-role" maxlength="150" placeholder="Ex: Encarregado de Terraplenagem, Analista Jr..." value="${escAttr(exp.role)}" />
                   </div>
                   <div class="form-group">
-                    <label class="form-label">Empresa / Construtora *</label>
-                    <input type="text" class="form-control exp-company" placeholder="Ex: Nome da construtora ou empresa" value="${escAttr(exp.company)}" required />
+                    <label class="form-label">Empresa / Construtora</label>
+                    <input type="text" class="form-control exp-company" maxlength="128" placeholder="Ex: Nome da construtora ou empresa" value="${escAttr(exp.company)}" />
                   </div>
                 </div>
 
@@ -759,6 +793,7 @@ export async function renderTalentPoolRegister(params, appEl) {
             `
               })
               .join('')}
+          </div>
           </div>
         `
 
@@ -850,10 +885,22 @@ export async function renderTalentPoolRegister(params, appEl) {
             </div>
 
             <div style="font-size: 0.8125rem; border-top: 1px solid rgba(0,91,58,0.1); padding-top: 0.75rem; margin-bottom: 0.75rem;">
-              <strong>Experiências (${data.experiences.length}):</strong>
+              ${(() => {
+                // Só o que o candidato informou: cartões vazios não aparecem como experiência
+                const filled = data.no_experience ? [] : data.experiences.filter((e) => !isBlankExperience(e))
+                if (data.no_experience) {
+                  return '<strong>Experiência profissional:</strong> Sem experiência profissional (busco meu primeiro emprego)'
+                }
+                if (!filled.length) return '<strong>Experiência profissional:</strong> Não informada'
+                return `<strong>Experiências (${filled.length}):</strong>
               <ul style="margin: 0.25rem 0 0 1rem; padding: 0;">
-                ${data.experiences.map((e) => `<li>${escHtml(e.role || 'Cargo')} na empresa ${escHtml(e.company || 'Não informada')} ${e.period ? `(${escHtml(e.period)})` : ''}</li>`).join('')}
-              </ul>
+                ${filled.map((e) => `<li>${escHtml(e.role || 'Cargo não informado')}${e.company ? ` na empresa ${escHtml(e.company)}` : ''} ${e.period ? `(${escHtml(e.period)})` : ''}</li>`).join('')}
+              </ul>`
+              })()}
+            </div>
+
+            <div style="font-size: 0.8125rem; border-top: 1px solid rgba(0,91,58,0.1); padding-top: 0.75rem; margin-bottom: 0.75rem;">
+              <strong>Resumo profissional:</strong> ${data.notes?.trim() ? escHtml(data.notes.trim()) : 'Não informado'}
             </div>
 
             ${
@@ -949,30 +996,20 @@ export async function renderTalentPoolRegister(params, appEl) {
 
       case 4: {
         formData.notes = document.getElementById('tp-notes')?.value || ''
+        formData.no_experience = Boolean(document.getElementById('tp-no-experience')?.checked)
         const expCards = document.querySelectorAll('.exp-card')
+        const previousExperiences = formData.experiences
         formData.experiences = Array.from(expCards).map((card) => {
           const role = card.querySelector('.exp-role')?.value || ''
           const company = card.querySelector('.exp-company')?.value || ''
-          const startDate = card.querySelector('.exp-start')?.value || ''
-          const endDate = card.querySelector('.exp-end')?.value || ''
-          const isCurrent = card.querySelector('.exp-current-cb')?.checked || false
-          const period = buildPeriodFromInputs(startDate, endDate, isCurrent)
           const activities = card.querySelector('.exp-activities')?.value || ''
-          return {
-            role,
-            company,
-            start_date: startDate,
-            end_date: endDate,
-            is_current: isCurrent,
-            period,
-            activities,
-          }
+          const dates = keepSavedDates(previousExperiences[Number(card.dataset.idx)], {
+            start_date: card.querySelector('.exp-start')?.value || '',
+            end_date: card.querySelector('.exp-end')?.value || '',
+            is_current: card.querySelector('.exp-current-cb')?.checked || false,
+          })
+          return { role, company, ...dates, activities }
         })
-        if (!formData.experiences.length) {
-          formData.experiences = [
-            { role: '', company: '', start_date: '', end_date: '', is_current: false, period: '', activities: '' },
-          ]
-        }
         break
       }
 
@@ -1107,17 +1144,11 @@ export async function renderTalentPoolRegister(params, appEl) {
       }
 
       case 4: {
-        if (!formData.notes.trim()) {
-          showToast({ title: 'Atenção', message: 'Preencha seu resumo profissional / apresentação.', type: 'error' })
-          return false
-        }
-        const firstExp = formData.experiences[0]
-        if (!firstExp || !firstExp.role.trim() || !firstExp.company.trim()) {
-          showToast({
-            title: 'Atenção',
-            message: 'Preencha pelo menos uma experiência profissional (cargo e empresa).',
-            type: 'error',
-          })
+        // Resumo e experiência são opcionais: só uma experiência começada precisa estar coerente
+        if (formData.no_experience) return true
+        const message = experienceValidationError(formData.experiences, { saved: savedExperiences })
+        if (message) {
+          showToast({ title: 'Atenção', message, type: 'error' })
           return false
         }
         return true
@@ -1256,7 +1287,13 @@ export async function renderTalentPoolRegister(params, appEl) {
     // Adicionar / Remover Experiências
     document.getElementById('add-experience-btn')?.addEventListener('click', () => {
       saveCurrentStepData()
-      formData.experiences.push({ role: '', company: '', period: '', is_current: false, activities: '' })
+      formData.experiences.push(emptyExperience())
+      render()
+    })
+
+    // Primeiro emprego: esconde (sem apagar) os cartões de experiência
+    document.getElementById('tp-no-experience')?.addEventListener('change', () => {
+      saveCurrentStepData()
       render()
     })
 
@@ -1346,6 +1383,16 @@ export async function renderTalentPoolRegister(params, appEl) {
     document.getElementById('talent-pool-form')?.addEventListener('submit', async (e) => {
       e.preventDefault()
       if (isSubmitting) return
+      if (profileLoadFailed) {
+        showToast({
+          title: 'Perfil não carregado',
+          message:
+            'Não foi possível carregar seu perfil agora. Recarregue a página e tente de novo para não perder seus dados salvos.',
+          type: 'error',
+          duration: 8000,
+        })
+        return
+      }
       isSubmitting = true
 
       const submitBtn = document.getElementById('submit-talent-btn')
@@ -1387,7 +1434,12 @@ export async function renderTalentPoolRegister(params, appEl) {
         payload.append('desired_pay', formData.desired_pay)
         payload.append('can_relocate', formData.can_relocate)
         payload.append('educations', JSON.stringify(formData.educations))
-        payload.append('experiences', JSON.stringify(formData.experiences))
+        // Nunca envia cartões vazios; com "primeiro emprego" marcado, a lista vai vazia
+        payload.append(
+          'experiences',
+          JSON.stringify(formData.no_experience ? [] : sanitizeExperiences(formData.experiences))
+        )
+        payload.append('no_experience', formData.no_experience ? '1' : '0')
         payload.append('notes', formData.notes)
         payload.append('key_skills', (formData.key_skills || []).join(', '))
         payload.append('consent_lgpd', 'true')
@@ -1525,6 +1577,30 @@ function parsePeriodForInputs(periodStr, expObj = {}) {
     end_date,
     is_current: isCurrent || (!end_date && Boolean(start_date)),
   }
+}
+
+/**
+ * Datas de uma experiência a partir dos campos do formulário. Se o candidato não mexeu nas
+ * datas, mantém exatamente o que estava gravado (inclusive um período em texto livre de
+ * cadastros antigos), sem inventar mês ou ano.
+ */
+function keepSavedDates(previous, inputs) {
+  if (previous && typeof previous === 'object' && String(previous.period || '').trim()) {
+    const shown = parsePeriodForInputs(previous.period, previous)
+    if (
+      shown.start_date === inputs.start_date &&
+      shown.end_date === inputs.end_date &&
+      shown.is_current === inputs.is_current
+    ) {
+      return {
+        start_date: previous.start_date || '',
+        end_date: previous.end_date || '',
+        is_current: Boolean(previous.is_current),
+        period: previous.period,
+      }
+    }
+  }
+  return { ...inputs, period: buildPeriodFromInputs(inputs.start_date, inputs.end_date, inputs.is_current) }
 }
 
 function buildPeriodFromInputs(startMonth, endMonth, isCurrent) {
